@@ -7,6 +7,12 @@ then, pre-releases may make breaking changes between versions.
 
 ## [Unreleased]
 
+## [0.2.1-alpha.2] - 2026-12-27
+
+### Added
+
+- Fixes for CI build and lock
+
 ## [0.2.1-alpha.1] - 2026-12-27
 
 ### Added
@@ -36,6 +42,12 @@ then, pre-releases may make breaking changes between versions.
   bridge configuration and release manifests. The feature is off by default.
 
 ### Fixed
+
+- Release builds check every workspace version in `Cargo.lock` before
+  starting the platform jobs. Both Android workflows use the same NDK path
+  for `ANDROID_NDK_HOME` and `ANDROID_NDK_ROOT`.
+- `mirage-publish --version` and `-V` print the package version without
+  opening a configuration file or publishing anything.
 
 - The setup wizard uses plain text when Command Prompt cannot display ANSI
   colours. Redirecting output or setting `NO_COLOR` also disables colour.

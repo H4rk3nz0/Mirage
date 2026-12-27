@@ -16,6 +16,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 
 PROGRAMS = ("bridge", "client", "keygen", "publish", "setup")
 DIGESTS = {
@@ -45,7 +46,7 @@ check() {
         help)
             busybox grep -qiF "usage: mirage-$program" /result && matched=1 ;;
         version)
-            busybox grep -qxF "mirage-$program 0.2.0-alpha.3" /result && matched=1 ;;
+            busybox grep -qxF "mirage-$program @VERSION@" /result && matched=1 ;;
         wizard)
             busybox grep -qF 'Choice' /result &&
             busybox grep -qF 'Bridge bind address' /result &&
@@ -81,7 +82,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def initramfs(path, alpine, programs):
+def init_script(version):
+    # The version is substituted into a shell command inside the guest.
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?", version):
+        raise ValueError("expected a release version without a leading v")
+    return INIT.replace("@VERSION@", version).encode("ascii")
+
+
+def initramfs(path, alpine, programs, script):
     # Linux unpacks the uncompressed newc format directly into RAM.
     with path.open("xb") as stream:
         def add(name, mode, data=b"", major=0, minor=0):
@@ -103,7 +111,7 @@ def initramfs(path, alpine, programs):
                 add(name, stat.S_IFREG | 0o755, rootfs.extractfile("./" + name).read())
         add("bin/sh", stat.S_IFLNK | 0o777, b"/bin/busybox")
         add("lib/libc.musl-x86_64.so.1", stat.S_IFLNK | 0o777, b"ld-musl-x86_64.so.1")
-        add("init", stat.S_IFREG | 0o755, INIT.encode("ascii"))
+        add("init", stat.S_IFREG | 0o755, script)
         for name, data in programs.items():
             add(name, stat.S_IFREG | 0o755, data)
         add("TRAILER!!!", 0)
@@ -141,7 +149,16 @@ def main():
     parser.add_argument("--archive-sha256", required=True)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--candidate-sha256")
+    parser.add_argument("--expected-version", help="archive version, defaults to the Cargo workspace")
     args = parser.parse_args()
+    version = args.expected_version
+    if version is None:
+        with (Path(__file__).resolve().parents[1] / "Cargo.toml").open("rb") as manifest:
+            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    try:
+        script = init_script(version)
+    except ValueError as error:
+        parser.error(str(error))
     if os.name != "nt":
         parser.error("the pinned QEMU build requires Windows")
     if bool(args.candidate) != bool(args.candidate_sha256):
@@ -168,12 +185,12 @@ def main():
         programs["candidate/mirage-setup"] = data
     report = {"schema_version": 1, "guest": "Alpine 3.23.8 virt x86_64",
               "qemu": "11.2.0 Windows TCG", "inputs_sha256": DIGESTS,
-              "expected_version": "0.2.0-alpha.3",
+              "expected_version": version,
               "archive_sha256": args.archive_sha256, "network": False, "disks": False,
               "programs_sha256": {key: sha(value) for key, value in programs.items()}}
     with tempfile.TemporaryDirectory(dir=root) as work:
         ramdisk = Path(work) / "init.cpio"
-        initramfs(ramdisk, root / "alpine.tar.gz", programs)
+        initramfs(ramdisk, root / "alpine.tar.gz", programs, script)
         report["cpio_sha256"] = sha(ramdisk.read_bytes())
         cmd = [root / "qemu/qemu-system-x86_64.exe", "-L", root / "qemu/share",
                "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",

@@ -255,9 +255,14 @@ fn parse_args() -> Args {
                         .unwrap_or_else(|| fatal("--daemon-interval-secs needs an integer")),
                 );
             }
+            "-V" | "--version" => {
+                println!("mirage-publish {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: mirage-publish --from <keygen.json> \
+                    "usage: mirage-publish --version\n\
+                     usage: mirage-publish --from <keygen.json> \
                      [--relay <wss://...> ...] [--dht] \
                      [--dht-bootstrap host:port ...] \
                      [--epochs offset1,offset2,...] \
