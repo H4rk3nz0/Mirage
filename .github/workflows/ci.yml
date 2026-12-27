@@ -5,185 +5,487 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      measure_throughput:
+        description: Run offline Proteus throughput measurements
+        type: boolean
+        default: false
+      exercise_desktop_lifecycle:
+        description: Run 1,000 isolated desktop cancellation and restart cycles on Windows
+        type: boolean
+        default: false
+      compare_supervisors:
+        description: Compare 1,000 desktop restarts with idle, thread and child process controls on Windows
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      lock_artifact:
+        type: string
+        default: ''
 
-# Avoid redundant runs on force-push.
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Reusable jobs inherit the caller's workflow name. Never cancel a release.
+  group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 5
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
   RUSTFLAGS: "-D warnings"
   RUSTDOCFLAGS: "-D warnings"
-  # Matches the `unwind` panic policy in Cargo.toml release profile (A27).
-  # Tests run debug by default; this env is informational.
   RUST_BACKTRACE: "1"
 
 jobs:
-  # ------------------------------------------------------------------
-  # Build + test on stable Rust, Linux. Primary safety net.
-  # ------------------------------------------------------------------
-  test:
-    name: Test (stable / ubuntu-latest)
+  lockfile:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ inputs.lock_artifact || steps.lock.outputs.artifact }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-lock
+        id: lock
+        if: ${{ !inputs.lock_artifact }}
 
-      - name: Install stable Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      # No system libraries needed: mirage-client-gui uses Slint's software
-      # renderer (pinned 1.9.2, pure-Rust font stack) — it links only the
-      # standard C runtime, no GTK/fontconfig/GL.
-
-      - name: Cache cargo registry + target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-
-      - name: Verify workspace builds (debug)
-        run: cargo build --locked --workspace --all-targets
-
-      - name: Run full test suite
-        run: cargo test --locked --workspace --all-targets
-
-      - name: Run doctests
-        run: cargo test --locked --workspace --doc
-
-  # ------------------------------------------------------------------
-  # Windows TUN (Wintun) build guard. The transparent-VPN device + routing
-  # backends are platform-specific — Wintun (wintun-bindings) + netsh routing on
-  # Windows vs /dev/net/tun + iproute2 on Linux — and TUN is ALWAYS compiled into
-  # the client (no feature flag), so a Unix-green build does NOT prove the Windows
-  # port compiles. This job keeps the Windows client build from silently
-  # regressing. (Runtime validation of the Wintun adapter + route installation
-  # needs a real Windows host with Administrator + wintun.dll and is out of CI
-  # scope.)
-  # ------------------------------------------------------------------
-  windows-tun:
-    name: Windows client build (Wintun TUN backend)
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo registry + target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: windows-tun-cargo-${{ hashFiles('Cargo.lock') }}
-      - name: cargo check (client with the Wintun TUN backend)
-        run: cargo check --locked -p mirage-client
-
-  # ------------------------------------------------------------------
-  # Reproducibility of committed test vectors.
-  # Protects against silent drift in:
-  # - discovery derivation test vectors (A13)
-  # If these change unexpectedly, fail loudly.
-  # ------------------------------------------------------------------
-  vectors:
-    name: Test vectors are stable
+  workflows:
+    needs: lockfile
+    name: Workflow and packaging checks
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Discovery + Nostr test vectors must pass unchanged
-        run: cargo test --locked -p mirage-discovery --test vectors -- --nocapture
-
-  # ------------------------------------------------------------------
-  # Lint + format. Zero warnings allowed.
-  # ------------------------------------------------------------------
-  lint:
-    name: Lint (fmt + clippy)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        id: checkout
+      - uses: actions/download-artifact@v4
         with:
-          components: rustfmt, clippy
-
-      # No GTK/system libs: the GUI now renders via Slint's software backend.
-
-      - name: Validate Actions workflows
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - name: Exercise build, release, manifest and documentation checks
         run: |
+          python3 -m unittest discover -s .github/scripts -v
+          python3 .github/scripts/check_portable_evidence.py
+      - name: Validate the archived performance measurements
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: |
+          python3 .github/scripts/check_benchmarks.py --reader-log docs/measurements/mixed-readers.txt \
+            --pressure-log docs/measurements/queue-pressure.txt \
+            --activity-log docs/measurements/lane-activity-windows.txt \
+            --wake-log docs/measurements/wake-pressure-windows.txt >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/paired_copy.py review docs/measurements/copy-inputs-windows.jsonl
+          python3 tools/paired_copy.py review docs/measurements/copy-binary-windows.jsonl
+          python3 tools/paired_copy.py review docs/measurements/copy-plain-windows.jsonl
+          python3 tools/copy_allocations.py review docs/measurements/copy-allocations-windows.jsonl
+          python3 tools/pressure_trials.py review docs/measurements/queue-resources-windows.jsonl
+          python3 tools/pipeline_trials.py review docs/measurements/pipeline-windows.jsonl
+      - name: Check shell scripts for syntax errors and warnings
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(.github/scripts/*.sh scripts/**/*.sh bindings/**/*.sh)
+          for file in "${files[@]}"; do bash -n "$file"; done
+          shellcheck --severity=warning "${files[@]}"
+      - name: Validate Actions workflows
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/actionlint"
-          curl -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" \
+          curl --fail --silent --show-error --location --retry 4 --connect-timeout 15 --max-time 90 \
+            -o "$RUNNER_TEMP/actionlint.tar.gz" \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/actionlint" actionlint
           "$RUNNER_TEMP/actionlint/actionlint" -color .github/workflows/*.yml
 
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-
-      - name: cargo clippy (all warnings = errors)
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-
-  # ------------------------------------------------------------------
-  # Security audit of dependency tree.
-  # Runs against the RustSec advisory database - any known CVE in a
-  # dependency fails the job.
-  # ------------------------------------------------------------------
-  audit:
-    name: cargo-audit
+  test:
+    needs: lockfile
+    name: Test (workspace Rust / Linux)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install cargo-audit
-        # Pin to the last release that supports our MSRV (1.87); 0.22.2+ needs
-        # rustc 1.88. Bump this together with the toolchain pin.
-        run: cargo install --locked cargo-audit --version 0.22.1
-      - name: Audit
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - uses: ./.github/actions/workspace-rust
+      - name: Build every target
+        id: build
+        run: cargo build --locked --workspace --all-targets
+      - name: Run all test binaries, collecting failures
+        run: cargo test --locked --workspace --all-targets --no-fail-fast
+      - name: Compare offline JSON reports from the two daemons
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 .github/scripts/check_config_reports.py
+      - name: Check protocol maps against both daemons and the spec
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          node --test .github/scripts/test_protocol_map.mjs
+          node .github/scripts/check_protocol_map.mjs
+      - name: Check session compatibility, epoch rollover and clean stream closure
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node --test .github/scripts/test_session_interop.mjs
+          node .github/scripts/check_session_interop.mjs --json target/debug/examples/wire_compat
+      - name: Run doctests even after a test failure
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked --workspace --doc --no-fail-fast
+      - name: Measure paced transfers and mux credit on a simulated clock
+        if: github.event_name == 'workflow_dispatch' && inputs.measure_throughput
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+        run: |
+          set -euo pipefail
+          {
+            git rev-parse HEAD
+            rustc -Vv
+            cargo -V
+            printf 'os=%s arch=%s release_lto=%s release_codegen_units=%s\n' \
+              "$RUNNER_OS" "$RUNNER_ARCH" "$CARGO_PROFILE_RELEASE_LTO" "$CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+            echo 'Pacer, carrier, session, readers, pressure, activity and wakes use release. Credit uses test.'
+          } > "$RUNNER_TEMP/benchmark-environment.txt"
+          failures=0
+          measure() {
+            local label="$1"
+            shift
+            local selection=--ignored
+            if [ "$label" = wakes ]; then selection=--exact; fi
+            if ! cargo test --locked "$@" -- "$selection" --nocapture --test-threads=1 | tee "$RUNNER_TEMP/$label.log"; then
+              echo "::error::Offline $label measurement failed. See $label.log and the build output."
+              failures=$((failures + 1))
+            fi
+          }
+          measure pacer --release -p mirage-transport-reality --test paced_goodput
+          measure carrier --release -p mirage-transport-reality --lib measure_encrypted_passthrough
+          measure session --release -p mirage-session --lib measure_session_frame_send
+          measure credit -p mirage-client --test paced_mux
+          measure readers --release -p mirage-mux --test flow_isolation measure_reader_latency
+          measure pressure --release -p mirage-mux --test queue_pressure measure_queue_pressure
+          measure activity --release -p mirage-mux --test flow_isolation measure_lane_activity
+          measure wakes --release -p mirage-mux --test wake_pressure pending_sentinel_wakes_and_recovery
+          if (( failures )); then
+            echo "Offline measurements failed in $failures harnesses. Partial logs are attached." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 .github/scripts/check_benchmarks.py --logs "$RUNNER_TEMP" \
+            --reader-log "$RUNNER_TEMP/readers.log" \
+            --pressure-log "$RUNNER_TEMP/pressure.log" \
+            --activity-log "$RUNNER_TEMP/activity.log" \
+            --wake-log "$RUNNER_TEMP/wakes.log" \
+            --json "$RUNNER_TEMP/benchmark-report.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure the same application copy binary in both positions
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.measure_throughput && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          control="$RUNNER_TEMP/copy-control"
+          python3 tools/build_copy_trial.py "$control"
+          python3 tools/paired_copy.py record "$control" "$control" "$RUNNER_TEMP/copy-trials.jsonl" \
+            | tee "$RUNNER_TEMP/copy-summary.json"
+      - name: Count allocations in a separate application copy build
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.measure_throughput && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          counter="$RUNNER_TEMP/copy-counter"
+          python3 tools/build_copy_trial.py --allocations "$counter"
+          python3 tools/copy_allocations.py record "$counter" "$counter" "$RUNNER_TEMP/copy-allocations.jsonl" \
+            | tee "$RUNNER_TEMP/copy-allocations-summary.json"
+      - name: Measure blocked and healthy stream memory in fresh processes
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.measure_throughput && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/pressure-control"
+          python3 tools/build_pressure_trial.py "$fixture"
+          python3 tools/pressure_trials.py record "$fixture" "$RUNNER_TEMP/queue-resources.jsonl" \
+            | tee "$RUNNER_TEMP/queue-resources-summary.json"
+      - name: Save offline measurement output
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.measure_throughput }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-transfer-measurements
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/pacer.log
+            ${{ runner.temp }}/credit.log
+            ${{ runner.temp }}/carrier.log
+            ${{ runner.temp }}/session.log
+            ${{ runner.temp }}/readers.log
+            ${{ runner.temp }}/pressure.log
+            ${{ runner.temp }}/activity.log
+            ${{ runner.temp }}/wakes.log
+            ${{ runner.temp }}/benchmark-report.json
+            ${{ runner.temp }}/benchmark-environment.txt
+            ${{ runner.temp }}/copy-trials.jsonl
+            ${{ runner.temp }}/copy-summary.json
+            ${{ runner.temp }}/copy-allocations.jsonl
+            ${{ runner.temp }}/copy-allocations-summary.json
+            ${{ runner.temp }}/queue-resources.jsonl
+            ${{ runner.temp }}/queue-resources-summary.json
+
+  pq-signatures:
+    needs: lockfile
+    name: Experimental post-quantum file signatures
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - uses: ./.github/actions/workspace-rust
+        id: rust
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: '24'
+      - name: Build the two daemons and offline signer
+        id: build
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo build --locked -p mirage-client -p mirage-bridge --features experimental-pq --bins
+      - name: Check ML-KEM-768 in both directions with OpenSSL
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: |
+          cargo build --locked -p mirage-crypto --example mlkem_compat
+          node .github/scripts/check_mlkem.mjs
+      - name: Test the hybrid signature provider
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked -p mirage-crypto --features experimental-pq --no-fail-fast
+      - name: Test the signing CLI and protected files
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked -p mirage-bridge --features experimental-pq --bin mirage-sign --test sign_cli --test signed_config --no-fail-fast
+      - name: Check signed client and bridge reports and reject edited files
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 .github/scripts/check_config_reports.py --signed
+      - name: Verify signatures in both directions with OpenSSL
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: node .github/scripts/check_pq_signing.mjs
+
+  windows-tun:
+    needs: lockfile
+    name: Windows client build (Wintun TUN backend)
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - uses: ./.github/actions/workspace-rust
+      - name: Link the Windows client, GUI, bridge and tools
+        id: build
+        run: cargo build --locked -p mirage-client -p mirage-client-gui -p mirage-bridge --bins
+      # These tests do not require a Wintun driver or administrator privileges.
+      - name: Test Windows TUN, client and pacing code
+        run: cargo test --locked -p mirage-tun -p mirage-client -p mirage-transport-reality --lib --tests --no-fail-fast
+      - name: Test desktop recovery and privacy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked -p mirage-client-gui --no-fail-fast
+      - name: Measure supervisor handles and threads across 1,000 restarts
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.exercise_desktop_lifecycle && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: cargo test --locked -p mirage-client-gui lifecycle::thousand_child_cycles -- --ignored --exact --nocapture --test-threads=1
+      - name: Compare desktop restarts with three control workers
+        id: observed
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.compare_supervisors && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $build = cargo test --locked -p mirage-client-gui --no-run --message-format=json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tests = @($build | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.executable -and $_.target.name -eq 'mirage-client-gui' -and $_.profile.test })
+          if ($tests.Count -ne 1) { throw 'Expected exactly one GUI test executable.' }
+          $report = Join-Path $env:RUNNER_TEMP 'supervisors.json'
+          try {
+            ./tools/observe_supervisors.ps1 -ThreadOverlap -TestBinary $tests[0].executable -Report $report
+          } finally {
+            if (Test-Path -LiteralPath $report) {
+              python tools/review_supervisors.py $report
+              if ($LASTEXITCODE) { throw 'Supervisor comparison failed. See the retained report.' }
+            }
+          }
+      - name: Keep the supervisor comparison including failed samples
+        if: ${{ !cancelled() && (steps.observed.outcome == 'success' || steps.observed.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-supervisors-windows
+          path: ${{ runner.temp }}/supervisors.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Verify native clipboard actions on a disposable Windows runner
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment == 'github-hosted' }}
+        env:
+          MIRAGE_TEST_CLIPBOARD: disposable
+        run: |
+          cargo test --locked -p mirage-client-gui previews::windows_clipboard_round_trip -- --ignored --exact --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Clipboard -Raw) -cne 'socks5h://127.0.0.1:1080') {
+            throw "The copied proxy URL did not survive test process exit"
+          }
+      - name: Render synthetic desktop states at standard and double scale
+        id: previews
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          MIRAGE_PREVIEW_DIR: ${{ runner.temp }}/desktop-previews
+        run: |
+          cargo test --locked -p mirage-client-gui render_desktop_previews -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $renders = @(Get-ChildItem -LiteralPath $env:MIRAGE_PREVIEW_DIR -Filter '*.bmp' -File)
+          if ($renders.Count -ne 18) { throw "Expected 18 synthetic desktop renders, got $($renders.Count)" }
+      - name: Save desktop previews for review
+        if: ${{ !cancelled() && steps.previews.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-previews-windows
+          path: ${{ runner.temp }}/desktop-previews/*.bmp
+          if-no-files-found: error
+          retention-days: 7
+      - name: Exercise Windows configuration writes and overwrite checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --locked -p mirage-bridge --bin mirage-setup --test setup_preflight --no-fail-fast
+      - name: Compare Windows offline JSON reports
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python .github/scripts/check_config_reports.py
+      - name: Check protocol maps against both daemons and the spec
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node .github/scripts/check_protocol_map.mjs
+
+  vectors:
+    needs: lockfile
+    name: Test vectors are stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - uses: ./.github/actions/workspace-rust
+        id: rust
+      - name: Discovery test vectors
+        run: cargo test --locked -p mirage-discovery --test vectors -- --nocapture
+      - name: Nostr unit tests
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked -p mirage-discovery-nostr --lib
+
+  lint:
+    needs: lockfile
+    name: Lint (fmt, clippy and API docs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - uses: ./.github/actions/workspace-rust
+        id: setup
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check crate boundaries and workspace documentation against Cargo
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 .github/scripts/check_workspace_map.py
+      - name: Clippy on all targets, including the two FFI exceptions
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Build public API docs and check links across all features
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo doc --locked --workspace --no-deps --all-features --keep-going
+
+  audit:
+    needs: lockfile
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - name: Install cargo-audit using the workspace toolchain
+        run: cargo install --locked cargo-audit --version 0.22.1
+      - name: Audit locked dependencies against RustSec
+        shell: bash
+        run: |
+          set -euo pipefail
           ignore_ids=$(python3 -c 'import pathlib, tomllib; print(" ".join(tomllib.loads(pathlib.Path(".cargo/audit.toml").read_text())["advisories"]["ignore"]))')
           read -r -a advisory_ids <<< "$ignore_ids"
           args=()
           for id in "${advisory_ids[@]}"; do args+=(--ignore "$id"); done
           cargo audit --deny warnings "${args[@]}"
 
-  # ------------------------------------------------------------------
-  # Additional scan for unsafe outside the GUI and mobile FFI crates.
-  # ------------------------------------------------------------------
   no_unsafe:
+    needs: lockfile
     name: No unsafe outside FFI
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Grep for unsafe blocks in Mirage crates
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
+      - uses: ./.github/actions/workspace-rust
+      - name: Check even inactive platform code for unsafe declarations
+        shell: bash
         run: |
-          # The GUI and mobile FFI crates use scoped unsafe for OS interfaces.
-          if grep -rnE --include='*.rs' \
-                '\bunsafe[[:space:]]*(\{|fn|impl|trait|extern)' crates/ \
-              | grep -v 'crates/client-gui/' \
-              | grep -v 'crates/mobile-ffi/' \
-              | grep -v '#!\[forbid(unsafe_code)\]' \
-              | grep -v '//.*unsafe' \
-              | grep .; then
-            echo "::error::Found unsafe usage in Mirage crate sources"
-            exit 1
-          fi
+          set -euo pipefail
+          # Exit 1 means no matches. Missing files and search errors must fail.
+          git ls-files --error-unmatch -- 'crates/*.rs' > /dev/null
+          status=0
+          git grep -nE '^[[:space:]]*[^/]*\bunsafe[[:space:]]*(\{|fn|impl|trait|extern)' -- \
+            'crates/*.rs' ':!crates/client-gui/**' ':!crates/mobile-ffi/**' || status=$?
+          case "$status" in
+            1) ;;
+            0) echo "::error::Found unsafe usage outside the GUI or mobile FFI"; exit 1 ;;
+            *) echo "::error::git grep failed with status $status"; exit "$status" ;;
+          esac
+      - name: Forbid unsafe code in all other compiled targets, including tests and binaries
+        run: >-
+          cargo clippy --locked --workspace --all-targets --all-features
+          --exclude mirage-client-gui --exclude mirage-mobile-ffi -- -F unsafe-code -D warnings
+
+  failure-summary:
+    name: Summarise failed checks
+    needs: [lockfile, workflows, test, pq-signatures, windows-tun, vectors, lint, audit, no_unsafe]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Identify failures and local reproductions
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          commands = {
+              "lockfile": "cargo tree --workspace --depth 0",
+              "workflows": "python3 -m unittest discover -s .github/scripts -v && shellcheck --severity=warning .github/scripts/*.sh scripts/*.sh scripts/*/*.sh && actionlint .github/workflows/*.yml",
+              "test": "cargo build --locked --workspace --all-targets && python3 .github/scripts/check_config_reports.py && cargo test --locked --workspace --all-targets --no-fail-fast && cargo test --locked --workspace --doc --no-fail-fast",
+              "pq-signatures": "cargo build --locked -p mirage-client -p mirage-bridge --features experimental-pq --bins && cargo test --locked -p mirage-bridge -p mirage-crypto --features experimental-pq && node .github/scripts/check_pq_signing.mjs",
+              "windows-tun": "cargo build --locked -p mirage-client -p mirage-client-gui -p mirage-bridge --bins && cargo test --locked -p mirage-bridge --bin mirage-setup --test setup_preflight",
+              "vectors": "cargo test --locked -p mirage-discovery --test vectors && cargo test --locked -p mirage-discovery-nostr --lib",
+              "lint": "cargo fmt --all -- --check && python3 .github/scripts/check_workspace_map.py && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings && RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --all-features --keep-going",
+              "audit": "cargo audit --deny warnings",
+              "no_unsafe": "cargo clippy --locked --workspace --all-targets --all-features --exclude mirage-client-gui --exclude mirage-mobile-ffi -- -F unsafe-code -D warnings",
+          }
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("## Failed checks\n\nOpen the failing step for its exact command and diagnostics. Start locally with\n", file=summary)
+              for job, result in json.loads(os.environ["RESULTS"]).items():
+                  if result["result"] == "failure":
+                      print(f"- **{job}**  `{commands[job]}`", file=summary)
+          PY

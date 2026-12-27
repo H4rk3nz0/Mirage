@@ -20,8 +20,12 @@ concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 5
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
@@ -30,30 +34,37 @@ jobs:
   validate:
     name: Validate release tag and source
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       sha: ${{ steps.source.outputs.sha }}
+      lock: ${{ steps.lock.outputs.artifact }}
+      lock_sha256: ${{ steps.lock.outputs.sha256 }}
       installer_version: ${{ steps.source.outputs.installer_version }}
       short_version: ${{ steps.source.outputs.short_version }}
     steps:
+      - name: Validate requested tag
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::Release tag must be vMAJOR.MINOR.PATCH or an alpha/beta/rc numbered prerelease."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Check tag and workspace version
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
-            echo "::error::Release tag must be vMAJOR.MINOR.PATCH or an alpha/beta/rc numbered prerelease."
+          HEAD_SHA=$(git rev-parse HEAD)
+          if ! EVENT_SHA=$(git rev-parse --quiet --verify "$GITHUB_SHA^{commit}") || [[ "$HEAD_SHA" != "$EVENT_SHA" ]]; then
+            echo "::error::Tag $RELEASE_TAG resolves to $HEAD_SHA, which does not match the triggering ref $GITHUB_SHA. Check for a moved tag or incorrect manual ref."
             exit 1
           fi
           VERSION=$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')
           if [[ "$RELEASE_TAG" != "v$VERSION" ]]; then
             echo "::error::Tag $RELEASE_TAG does not match workspace version $VERSION."
-            exit 1
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::Manual run ref and release tag point to different commits. Select a ref at the tag commit."
             exit 1
           fi
           # MSI and CFBundleVersion compare three numeric components. Reserve
@@ -78,7 +89,17 @@ jobs:
           print(f"installer_version={major}.{minor}.{patch * 1000 + slot}")
           print(f"short_version={major}.{minor}.{patch}")
           PY
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/prepare-lock
+        id: lock
+
+  checks:
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      lock_artifact: ${{ needs.validate.outputs.lock }}
 
   # ------------------------------------------------------------------
   # Build release binaries for each target platform.
@@ -87,6 +108,7 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: validate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     defaults:
       run:
         working-directory: .
@@ -97,31 +119,26 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             cross: false
-            strip: true
             archive: tar.gz
 
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
             cross: true
-            strip: false        # cross-strip not available; binary is stripped by cross
             archive: tar.gz
 
           - os: ubuntu-latest
             target: armv7-unknown-linux-musleabihf   # 32-bit ARM (Raspberry Pi 2+, routers)
             cross: true
-            strip: false
             archive: tar.gz
 
           - os: ubuntu-latest
             target: arm-unknown-linux-musleabihf     # ARMv6 hard-float (RPi 1/Zero, ARM11 routers)
             cross: true
-            strip: false
             archive: tar.gz
 
           - os: ubuntu-latest
             target: arm-unknown-linux-musleabi       # ARMv6 soft-float (low-end OpenWrt, no VFP)
             cross: true
-            strip: false
             archive: tar.gz
 
           # MIPS needs nightly build-std and a different crypto provider; see
@@ -130,30 +147,32 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
             cross: false
-            strip: true
             archive: tar.gz
 
           - os: macos-latest
             target: aarch64-apple-darwin
             cross: false
-            strip: true
             archive: tar.gz
 
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             cross: false
-            strip: false
             archive: zip
 
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.validate.outputs.lock }}
 
       # Install the target std into the toolchain selected by rust-toolchain.toml.
-      - name: Install Rust 1.87 with the target std
+      - name: Install workspace Rust with the target std
         shell: bash
-        run: rustup toolchain install 1.87 --profile minimal --target ${{ matrix.target }}
+        run: |
+          rustup show active-toolchain
+          rustup target add ${{ matrix.target }}
 
       # The musl ARM legs need a C cross-compiler for ring and the target linker.
       - name: Set up musl cross toolchain (musl ARM legs)
@@ -166,37 +185,32 @@ jobs:
         if: runner.os == 'Linux' && !matrix.cross
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Cache cargo registry + target
+      - name: Cache Cargo dependencies only
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            release-${{ matrix.target }}-
+          key: package-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
+      # [profile.release] in Cargo.toml already strips the binaries on all targets.
       - name: Build release binaries
+        shell: bash
         run: |
-          cargo build --locked --release --target ${{ matrix.target }} --bin mirage-bridge --bin mirage-keygen --bin mirage-publish --bin mirage-setup
-          cargo build --locked --release --target ${{ matrix.target }} -p mirage-client
-
-      - name: Strip binaries (Linux / macOS)
-        if: matrix.strip
-        run: |
-          cd target/${{ matrix.target }}/release
-          strip mirage-bridge mirage-client mirage-keygen mirage-publish mirage-setup 2>/dev/null || true
+          set -euo pipefail
+          cargo build --locked --release --target ${{ matrix.target }} \
+            -p mirage-bridge -p mirage-client \
+            --bin mirage-bridge --bin mirage-client --bin mirage-keygen --bin mirage-publish --bin mirage-setup
 
       - name: Package binaries (tar.gz)
         if: matrix.archive == 'tar.gz'
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           ARCHIVE="mirage-${TAG}-${{ matrix.target }}.tar.gz"
           cd target/${{ matrix.target }}/release
           tar czf "${GITHUB_WORKSPACE}/${ARCHIVE}" \
             mirage-bridge mirage-client mirage-keygen mirage-publish mirage-setup
-          echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
       # Bundle a versioned, hash-checked Wintun DLL for VPN mode.
       - name: Fetch + verify Wintun (Windows)
@@ -206,7 +220,7 @@ jobs:
           $WINTUN_VERSION = "0.14.1"
           $WINTUN_SHA256  = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
           $url = "https://www.wintun.net/builds/wintun-$WINTUN_VERSION.zip"
-          Invoke-WebRequest -Uri $url -OutFile wintun.zip
+          Invoke-WebRequest -Uri $url -OutFile wintun.zip -MaximumRetryCount 3 -RetryIntervalSec 2 -TimeoutSec 120
           $got = (Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $WINTUN_SHA256) {
             throw "wintun.zip SHA-256 mismatch: got $got expected $WINTUN_SHA256"
@@ -220,18 +234,20 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $TAG = "${{ inputs.tag || github.ref_name }}"
+          $TAG = $env:RELEASE_TAG
           $ARCHIVE = "mirage-${TAG}-${{ matrix.target }}.zip"
           $SRC = "target/${{ matrix.target }}/release"
-          Compress-Archive -Path `
-            "${SRC}/mirage-bridge.exe", `
-            "${SRC}/mirage-client.exe", `
-            "${SRC}/mirage-keygen.exe", `
-            "${SRC}/mirage-publish.exe", `
-            "${SRC}/mirage-setup.exe", `
-            "${SRC}/wintun.dll" `
-            -DestinationPath $ARCHIVE
+          python .github/scripts/windows_archive.py cli --checked-root "$SRC" --output "$ARCHIVE"
+          if ($LASTEXITCODE) { throw "Windows CLI package failed verification." }
           echo "ARCHIVE=$ARCHIVE" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Record offline build provenance
+        shell: bash
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+          .github/scripts/build_provenance.py cli
+          --commit "${{ needs.validate.outputs.sha }}" --target "${{ matrix.target }}"
+          --lock-sha256 "${{ needs.validate.outputs.lock_sha256 }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -248,41 +264,47 @@ jobs:
     name: Build (Android jniLibs)
     needs: validate
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.validate.outputs.lock }}
 
-      - name: Install Rust 1.87 with the Android targets
-        run: rustup toolchain install 1.87 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install workspace Rust with the Android targets
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
       # The NDK ships the per-ABI clang that ring's C build needs; ubuntu runners
       # include one. cargo-ndk exports the CC/AR/linker for each ABI.
       - name: Set up NDK
-        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+        run: bash .github/scripts/check_mobile_ndk.sh
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --locked --version 4.1.2
 
-      - name: Cache cargo registry + target
+      - name: Cache Cargo dependencies only
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: release-android-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            release-android-
+          key: package-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Build .so for every ABI into a jniLibs tree
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o jniLibs \
             build --locked --release -p mirage-mobile-ffi
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            bash .github/scripts/check_mobile_artifact.sh android "$abi" "jniLibs/$abi/libmirage_mobile_ffi.so"
+          done
 
       - name: Package Android kit (tar.gz)
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           ARCHIVE="mirage-${TAG}-android.tar.gz"
           # Drop-in kit: per-ABI .so under jniLibs/ + the reference Kotlin bridge
           # + the build/integration guide.
@@ -291,7 +313,13 @@ jobs:
           cp bindings/android/*.kt android-kit/
           cp docs/building-android.md android-kit/README-android.md
           tar czf "${GITHUB_WORKSPACE}/${ARCHIVE}" -C android-kit .
-          echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
+          python3 .github/scripts/check_mobile_contract.py android "${GITHUB_WORKSPACE}/${ARCHIVE}" --checked-root .
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+
+      - name: Record offline build provenance
+        run: >-
+          python3 .github/scripts/build_provenance.py android --commit "${{ needs.validate.outputs.sha }}"
+          --lock-sha256 "${{ needs.validate.outputs.lock_sha256 }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -309,46 +337,58 @@ jobs:
     name: Build (iOS XCFramework)
     needs: validate
     runs-on: macos-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.validate.outputs.lock }}
 
-      - name: Install Rust 1.87 with the iOS targets
-        run: rustup toolchain install 1.87 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Install workspace Rust with the iOS targets
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
-      - name: Cache cargo registry + target
+      - name: Cache Cargo dependencies only
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: release-ios-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            release-ios-
+          key: package-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Build staticlib (device + simulator)
         run: |
-          cargo +1.87 build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios
-          cargo +1.87 build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios-sim
+          cargo build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios
+          cargo build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios-sim
 
       - name: Assemble XCFramework + package
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           ARCHIVE="mirage-${TAG}-ios-xcframework.zip"
+          mkdir -p ios-headers
+          cp bindings/ios/mirage.h ios-headers/
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libmirage_mobile_ffi.a \
-                -headers bindings/ios \
+                -headers ios-headers \
             -library target/aarch64-apple-ios-sim/release/libmirage_mobile_ffi.a \
-                -headers bindings/ios \
+                -headers ios-headers \
             -output Mirage.xcframework
+          bash .github/scripts/check_mobile_artifact.sh ios Mirage.xcframework
           mkdir -p ios-kit
           cp -R Mirage.xcframework ios-kit/
           cp bindings/ios/PacketTunnelProvider.swift ios-kit/
           cp docs/building-ios.md ios-kit/README-ios.md
           (cd ios-kit && zip -r "${GITHUB_WORKSPACE}/${ARCHIVE}" .)
-          echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
+          python3 .github/scripts/check_mobile_contract.py ios "${GITHUB_WORKSPACE}/${ARCHIVE}" --checked-root .
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+
+      - name: Record offline build provenance
+        run: >-
+          python3 .github/scripts/build_provenance.py ios --commit "${{ needs.validate.outputs.sha }}"
+          --lock-sha256 "${{ needs.validate.outputs.lock_sha256 }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -364,6 +404,7 @@ jobs:
     name: Build GUI (${{ matrix.target }})
     needs: validate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     defaults:
       run:
         working-directory: .
@@ -373,48 +414,42 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            strip: true
             archive: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            strip: true
             archive: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            strip: true
             archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            strip: false
             archive: zip
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.validate.outputs.lock }}
 
-      - name: Install Rust 1.87 with the target std
+      - name: Install workspace Rust with the target std
         shell: bash
-        run: rustup toolchain install 1.87 --profile minimal --target ${{ matrix.target }}
+        run: |
+          rustup show active-toolchain
+          rustup target add ${{ matrix.target }}
 
-      - name: Cache cargo registry + target
+      - name: Cache Cargo dependencies only
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: release-gui-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            release-gui-${{ matrix.target }}-
+          key: package-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Build GUI + client
-        run: cargo build --locked --release --target ${{ matrix.target }} -p mirage-client-gui -p mirage-client
-
-      - name: Strip binaries (Linux / macOS)
-        if: matrix.strip
-        run: |
-          cd target/${{ matrix.target }}/release
-          strip mirage-client-gui mirage-client 2>/dev/null || true
+        run: >-
+          cargo build --locked --release --target ${{ matrix.target }}
+          -p mirage-client-gui -p mirage-client --bin mirage-client-gui --bin mirage-client
 
       - name: Fetch + verify Wintun (Windows)
         if: runner.os == 'Windows'
@@ -423,7 +458,7 @@ jobs:
           $WINTUN_VERSION = "0.14.1"
           $WINTUN_SHA256  = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
           $url = "https://www.wintun.net/builds/wintun-$WINTUN_VERSION.zip"
-          Invoke-WebRequest -Uri $url -OutFile wintun.zip
+          Invoke-WebRequest -Uri $url -OutFile wintun.zip -MaximumRetryCount 3 -RetryIntervalSec 2 -TimeoutSec 120
           $got = (Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $WINTUN_SHA256) {
             throw "wintun.zip SHA-256 mismatch: got $got expected $WINTUN_SHA256"
@@ -436,28 +471,36 @@ jobs:
         if: matrix.archive == 'tar.gz'
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           mkdir -p dist
           (cd target/${{ matrix.target }}/release
-           tar czf "${GITHUB_WORKSPACE}/dist/mirage-${TAG}-${{ matrix.target }}-gui.tar.gz" \
+           COPYFILE_DISABLE=1 tar czf "${GITHUB_WORKSPACE}/dist/mirage-${TAG}-${{ matrix.target }}-gui.tar.gz" \
              mirage-client-gui mirage-client)
 
       - name: Package archive (zip — Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $TAG = "${{ inputs.tag || github.ref_name }}"
+          $TAG = $env:RELEASE_TAG
           $SRC = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Force -Path `
-            "${SRC}/mirage-client-gui.exe","${SRC}/mirage-client.exe","${SRC}/wintun.dll" `
-            -DestinationPath "dist/mirage-${TAG}-${{ matrix.target }}-gui.zip"
+          python .github/scripts/windows_archive.py gui --checked-root "$SRC" `
+            --output "dist/mirage-${TAG}-${{ matrix.target }}-gui.zip"
+          if ($LASTEXITCODE) { throw "Windows GUI package failed verification." }
+
+      - name: Compare desktop archive with the original build
+        shell: bash
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+          .github/scripts/check_desktop_archive.py "${{ matrix.target }}"
+          "dist/mirage-${RELEASE_TAG}-${{ matrix.target }}-gui.${{ matrix.archive }}"
+          --checked-root "target/${{ matrix.target }}/release"
 
       - name: Build .deb + AppImage (Linux)
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"; VER="${TAG#v}"
+          TAG="$RELEASE_TAG"; VER="${TAG#v}"
           DEBVER="${VER/-/\~}"
           SRC="target/${{ matrix.target }}/release"
           ICON="crates/client-gui/assets/icon-256.png"
@@ -481,31 +524,63 @@ jobs:
           install -m755 "$SRC/mirage-client-gui" "$SRC/mirage-client" "$APPDIR/usr/bin/"
           install -m644 packaging/linux/mirage.desktop "$APPDIR/mirage.desktop"
           install -m644 "$ICON" "$APPDIR/mirage.png"
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/mirage-client-gui" "$@"\n' > "$APPDIR/AppRun"
+          cat > "$APPDIR/AppRun" <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/mirage-client-gui" "$@"
+          APPRUN
           chmod +x "$APPDIR/AppRun"
-          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl --retry 3 --connect-timeout 20 --max-time 180 -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool' | sha256sum -c -
-          curl -fsSLo appimage-runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          curl --retry 3 --connect-timeout 20 --max-time 180 -fsSLo appimage-runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
           echo '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  appimage-runtime' | sha256sum -c -
           chmod +x appimagetool
           ./appimagetool --appimage-extract >/dev/null   # extract & run (no FUSE on runners)
           ARCH=x86_64 ./squashfs-root/AppRun --runtime-file "$GITHUB_WORKSPACE/appimage-runtime" "$APPDIR" "dist/mirage-${TAG}-x86_64.AppImage"
 
+      - name: Check packaged .deb and AppImage payloads
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="dist/mirage-${RELEASE_TAG}-amd64.deb"
+          appimage="$GITHUB_WORKSPACE/dist/mirage-${RELEASE_TAG}-x86_64.AppImage"
+          version="${RELEASE_TAG#v}"
+          if [[ $(dpkg-deb --field "$deb" Version) != "${version/-/\~}" ]]; then
+            echo "::error::Debian package version does not match $RELEASE_TAG"
+            exit 1
+          fi
+          verify=$(mktemp -d)
+          trap 'rm -rf -- "$verify"' EXIT
+          dpkg-deb --extract "$deb" "$verify/deb"
+          # Extract separately from the appimagetool runtime used above.
+          (cd "$verify" && "$appimage" --appimage-extract >/dev/null)
+          python3 tools/check_linux_desktop.py \
+            --deb "$verify/deb" --appimage "$verify/squashfs-root" \
+            --checked-root "target/${{ matrix.target }}/release" \
+            --launcher AppDir/AppRun --expected-version "$version"
+
       - name: Build .dmg (macOS)
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RELEASE_TAG"
           SHORTVER="${{ needs.validate.outputs.short_version }}"
           BUILDVER="${{ needs.validate.outputs.installer_version }}"
           SRC="target/${{ matrix.target }}/release"
-          APP="Mirage.app"
-          rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          STAGING=$(mktemp -d)
+          APP="$STAGING/Mirage.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "$SRC/mirage-client-gui" "$SRC/mirage-client" "$APP/Contents/MacOS/"
           sed -e "/CFBundleVersion/s/{VERSION}/$BUILDVER/" \
               -e "/CFBundleShortVersionString/s/{VERSION}/$SHORTVER/" \
               packaging/macos/Info.plist > "$APP/Contents/Info.plist"
           plutil -lint "$APP/Contents/Info.plist"
+          if [[ $(plutil -extract CFBundleVersion raw -o - "$APP/Contents/Info.plist") != "$BUILDVER" ||
+                $(plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist") != "$SHORTVER" ]]; then
+            echo "::error::Bundle versions do not match $RELEASE_TAG"
+            exit 1
+          fi
           # Build an .icns from the PNG set.
           rm -rf mirage.iconset; mkdir mirage.iconset
           cp crates/client-gui/assets/icon-16.png  mirage.iconset/icon_16x16.png
@@ -518,14 +593,15 @@ jobs:
           cp crates/client-gui/assets/icon-512.png mirage.iconset/icon_256x256@2x.png
           iconutil -c icns mirage.iconset -o "$APP/Contents/Resources/mirage.icns"
           mkdir -p dist
-          hdiutil create -volname "Mirage" -srcfolder "$APP" -ov -format UDZO \
-            "dist/mirage-${TAG}-${{ matrix.target }}.dmg"
+          DMG="dist/mirage-${TAG}-${{ matrix.target }}.dmg"
+          hdiutil create -volname "Mirage" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
+          hdiutil verify "$DMG"
 
-      - name: Build .msi (Windows)
+      - name: Build and verify .msi (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $TAG = "${{ inputs.tag || github.ref_name }}"
+          $TAG = $env:RELEASE_TAG
           $MSIVER = "${{ needs.validate.outputs.installer_version }}"
           $SRC = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path wixbuild, dist | Out-Null
@@ -536,13 +612,32 @@ jobs:
           $wix = if ($env:WIX) { Join-Path $env:WIX 'bin' } else {
             (Get-ChildItem 'C:\Program Files (x86)\WiX Toolset*' -Directory | Select-Object -First 1).FullName + '\bin'
           }
+          foreach ($tool in 'candle.exe', 'light.exe', 'dark.exe') {
+            if (-not (Test-Path -LiteralPath "$wix\$tool" -PathType Leaf)) {
+              throw "WiX v3 tool $tool not found under $wix. Check the runner's WIX installation."
+            }
+          }
           Push-Location wixbuild
           # -arch x64: our binaries are 64-bit and install into ProgramFiles64Folder,
           # so the components must be 64-bit too (else light fails ICE80).
           & "$wix\candle.exe" -nologo -arch x64 -dVersion="$MSIVER" mirage.wxs
+          if ($LASTEXITCODE -ne 0) { throw "WiX candle failed with exit code $LASTEXITCODE" }
           & "$wix\light.exe" -nologo -sacl -spdb mirage.wixobj -o "mirage-$TAG-x86_64.msi"
+          if ($LASTEXITCODE -ne 0) { throw "WiX light failed with exit code $LASTEXITCODE" }
           Pop-Location
           Copy-Item "wixbuild/mirage-$TAG-x86_64.msi" dist/
+
+          python .github/scripts/check_desktop_msi.py "dist/mirage-$TAG-x86_64.msi" `
+            --version "$MSIVER" --checked-root "$SRC" --dark "$wix\dark.exe"
+          if ($LASTEXITCODE -ne 0) { throw "MSI database or cabinet check failed" }
+
+      - name: Record offline build provenance
+        shell: bash
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+          .github/scripts/build_provenance.py gui
+          --commit "${{ needs.validate.outputs.sha }}" --target "${{ matrix.target }}"
+          --lock-sha256 "${{ needs.validate.outputs.lock_sha256 }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -556,8 +651,9 @@ jobs:
   # ------------------------------------------------------------------
   release:
     name: Publish GitHub release
-    needs: [validate, build, android, ios, gui, smoke]
+    needs: [validate, checks, build, android, ios, gui, smoke]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       # Required to attest the published archive digests.
@@ -567,18 +663,36 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.validate.outputs.lock }}
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
+          pattern: mirage-*
           merge-multiple: true
+
+      - name: Verify complete release and packaged files
+        run: python3 .github/scripts/validate_release.py "$RELEASE_TAG" release-artifacts
+
+      - name: Record and verify locked dependencies and release packages
+        env:
+          EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+          EXPECTED_LOCK_SHA256: ${{ needs.validate.outputs.lock_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release_inventory.py create release-artifacts release-inventory.json --commit "$EXPECTED_SHA" --lock-sha256 "$EXPECTED_LOCK_SHA256"
+          python3 .github/scripts/release_inventory.py verify release-artifacts release-inventory.json --commit "$EXPECTED_SHA" --lock-sha256 "$EXPECTED_LOCK_SHA256"
+          mv release-inventory.json release-artifacts/
+          cp Cargo.lock release-artifacts/
 
       - name: Generate SHA-256 checksums
         run: |
           cd release-artifacts
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
 
       - name: Attest build provenance (keyless Sigstore)
         uses: actions/attest-build-provenance@v1
@@ -587,20 +701,24 @@ jobs:
 
       - name: Extract changelog excerpt for this tag
         id: changelog
+        shell: bash
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          # Keep-a-Changelog headings omit the leading `v` that release tags
-          # carry (tag `v0.1.0` <-> heading `## [0.1.0]`), so match on the
-          # v-stripped version.
-          VER="${TAG#v}"
-          # Pull the block between this version's heading and the next one.
-          NOTES=$(awk "/^## \[?${VER//./\\.}\]?/{found=1; next} found && /^## /{exit} found{print}" CHANGELOG.md 2>/dev/null || echo "")
+          set -euo pipefail
+          # Compare whole tokens so 1.0.0 cannot match 1.0.0-rc.1 or 1.0.01.
+          NOTES=$(awk -v version="${RELEASE_TAG#v}" '
+            $1 == "##" {
+              if (found) exit
+              found = ($2 == version || $2 == ("[" version "]"))
+              next
+            }
+            found {print}
+          ' CHANGELOG.md)
           if [ -z "$NOTES" ]; then
+            echo "::warning file=CHANGELOG.md::No changelog entry found for $RELEASE_TAG"
             NOTES="See CHANGELOG.md for details."
           fi
-          echo "notes<<EOF" >> $GITHUB_OUTPUT
-          echo "$NOTES" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          delimiter=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          printf 'notes<<%s\n%s\n%s\n' "$delimiter" "$NOTES" "$delimiter" >> "$GITHUB_OUTPUT"
 
       - name: Recheck release tag before publishing
         shell: bash
@@ -609,7 +727,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
-          TAG_SHA=$(git rev-parse "$RELEASE_TAG^{commit}")
+          TAG_SHA=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
           if [[ "$TAG_SHA" != "$EXPECTED_SHA" ]]; then
             echo "::error::Release tag moved during the build: $TAG_SHA != $EXPECTED_SHA"
             exit 1
@@ -619,9 +737,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Mirage ${{ inputs.tag || github.ref_name }}
+          name: Mirage ${{ env.RELEASE_TAG }}
           body: |
-            ## Mirage ${{ inputs.tag || github.ref_name }}
+            ## Mirage ${{ env.RELEASE_TAG }}
 
             ${{ steps.changelog.outputs.notes }}
 
@@ -631,11 +749,14 @@ jobs:
 
             | Platform | Archive |
             |----------|---------|
-            | Linux x86_64 (static musl) | `mirage-${{ inputs.tag || github.ref_name }}-x86_64-unknown-linux-musl.tar.gz` |
-            | Linux aarch64 (static musl) | `mirage-${{ inputs.tag || github.ref_name }}-aarch64-unknown-linux-musl.tar.gz` |
-            | macOS x86_64 | `mirage-${{ inputs.tag || github.ref_name }}-x86_64-apple-darwin.tar.gz` |
-            | macOS Apple Silicon | `mirage-${{ inputs.tag || github.ref_name }}-aarch64-apple-darwin.tar.gz` |
-            | Windows x64 | `mirage-${{ inputs.tag || github.ref_name }}-x86_64-pc-windows-msvc.zip` |
+            | Linux x86_64 (static musl) | `mirage-${{ env.RELEASE_TAG }}-x86_64-unknown-linux-musl.tar.gz` |
+            | Linux aarch64 (static musl) | `mirage-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-musl.tar.gz` |
+            | Linux ARMv7 hard-float | `mirage-${{ env.RELEASE_TAG }}-armv7-unknown-linux-musleabihf.tar.gz` |
+            | Linux ARMv6 hard-float | `mirage-${{ env.RELEASE_TAG }}-arm-unknown-linux-musleabihf.tar.gz` |
+            | Linux ARMv6 soft-float | `mirage-${{ env.RELEASE_TAG }}-arm-unknown-linux-musleabi.tar.gz` |
+            | macOS x86_64 | `mirage-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz` |
+            | macOS Apple Silicon | `mirage-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz` |
+            | Windows x64 | `mirage-${{ env.RELEASE_TAG }}-x86_64-pc-windows-msvc.zip` |
 
             ### Desktop app (graphical client)
 
@@ -647,54 +768,59 @@ jobs:
 
             | Platform | Installer | Archive |
             |----------|-----------|---------|
-            | Linux x86_64 | `mirage-${{ inputs.tag || github.ref_name }}-x86_64.AppImage` · `mirage-${{ inputs.tag || github.ref_name }}-amd64.deb` | `…-x86_64-unknown-linux-gnu-gui.tar.gz` |
-            | macOS x86_64 | `mirage-${{ inputs.tag || github.ref_name }}-x86_64-apple-darwin.dmg` | `…-x86_64-apple-darwin-gui.tar.gz` |
-            | macOS Apple Silicon | `mirage-${{ inputs.tag || github.ref_name }}-aarch64-apple-darwin.dmg` | `…-aarch64-apple-darwin-gui.tar.gz` |
-            | Windows x64 | `mirage-${{ inputs.tag || github.ref_name }}-x86_64.msi` | `…-x86_64-pc-windows-msvc-gui.zip` |
+            | Linux x86_64 | `mirage-${{ env.RELEASE_TAG }}-x86_64.AppImage` and `mirage-${{ env.RELEASE_TAG }}-amd64.deb` | `mirage-${{ env.RELEASE_TAG }}-x86_64-unknown-linux-gnu-gui.tar.gz` |
+            | macOS x86_64 | `mirage-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.dmg` | `mirage-${{ env.RELEASE_TAG }}-x86_64-apple-darwin-gui.tar.gz` |
+            | macOS Apple Silicon | `mirage-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.dmg` | `mirage-${{ env.RELEASE_TAG }}-aarch64-apple-darwin-gui.tar.gz` |
+            | Windows x64 | `mirage-${{ env.RELEASE_TAG }}-x86_64.msi` | `mirage-${{ env.RELEASE_TAG }}-x86_64-pc-windows-msvc-gui.zip` |
 
             ### Mobile (for app developers)
 
             Libraries to embed in an app — not standalone downloads. See
-            `docs/building-android.md` / `docs/building-ios.md` in each kit.
+            `README-android.md` or `README-ios.md` in the respective kit.
 
             | Platform | Kit |
             |----------|-----|
-            | Android (`.so` per ABI + Kotlin bridge) | `mirage-${{ inputs.tag || github.ref_name }}-android.tar.gz` |
-            | iOS (XCFramework + Swift bridge) | `mirage-${{ inputs.tag || github.ref_name }}-ios-xcframework.zip` |
+            | Android (`.so` per ABI + Kotlin bridge) | `mirage-${{ env.RELEASE_TAG }}-android.tar.gz` |
+            | iOS (XCFramework + Swift bridge) | `mirage-${{ env.RELEASE_TAG }}-ios-xcframework.zip` |
 
-            **Verify before running:**
-            1. `sha256sum -c SHA256SUMS.txt` against the archive you downloaded.
-            2. Verify the archive's GitHub workflow attestation:
-               `gh attestation verify <archive> --owner ${{ github.repository_owner }}`
+            **Verify before running**
+
+            1. `sha256sum --check --ignore-missing SHA256SUMS.txt` in the download directory. Confirm that your file reports `OK`.
+            2. Verify the archive's GitHub workflow attestation with
+               `gh attestation verify <archive> --repo ${{ github.repository }}`
 
             ### Included binaries
 
-            CLI archives (`…-<target>.tar.gz` / `.zip`):
+            CLI archives (`mirage-${{ env.RELEASE_TAG }}-<target>.tar.gz` / `.zip`)
+
             - `mirage-bridge` - bridge daemon
             - `mirage-client` - client daemon (local SOCKS5 proxy / TUN VPN)
             - `mirage-setup` - guided setup wizard (writes bridge + client configs)
             - `mirage-keygen` - key and invite generator
             - `mirage-publish` - Nostr/DNS/DHT announcement publisher
 
-            Desktop-app archives (`…-<target>-gui.tar.gz` / `.zip`):
-            - `mirage-client-gui` - graphical client (Slint software renderer, no
-              GTK/system libs; the Linux build is glibc-dynamic and needs an
-              X11/Wayland desktop session)
+            Desktop-app archives (`mirage-${{ env.RELEASE_TAG }}-<target>-gui.tar.gz` / `.zip`)
+
+            - `mirage-client-gui` - graphical client (Slint software renderer).
+              The Linux build is glibc-dynamic and needs an
+              X11/Wayland desktop session.
             - `mirage-client` - the daemon the GUI supervises
           files: release-artifacts/*
           draft: false
-          prerelease: ${{ contains(inputs.tag || github.ref_name, '-alpha') || contains(inputs.tag || github.ref_name, '-beta') || contains(inputs.tag || github.ref_name, '-rc') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-alpha') || contains(env.RELEASE_TAG, '-beta') || contains(env.RELEASE_TAG, '-rc') }}
           generate_release_notes: false
           fail_on_unmatched_files: true
 
   # ------------------------------------------------------------------
-  # Smoke-test the release binaries: run --version on each.
+  # Check the noninteractive CLI binaries on native runners.
   # ------------------------------------------------------------------
   smoke:
     name: Smoke test (${{ matrix.target }})
     needs: build
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -717,7 +843,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cd dist
-          tar xzf *.tar.gz
+          tar xzf ./*.tar.gz
 
       - name: Extract archive (zip)
         if: runner.os == 'Windows'
@@ -726,11 +852,17 @@ jobs:
           cd dist
           Expand-Archive -Path *.zip -DestinationPath .
 
-      - name: Smoke test - bridge --version
-        run: dist/mirage-bridge${{ matrix.ext }} --version
-
-      - name: Smoke test - client --version
-        run: dist/mirage-client${{ matrix.ext }} --version
-
-      - name: Smoke test - keygen --version
-        run: dist/mirage-keygen${{ matrix.ext }} --version
+      - name: Check packaged CLI versions and publisher help
+        shell: bash
+        run: |
+          set -euo pipefail
+          for binary in mirage-bridge mirage-client mirage-keygen mirage-publish mirage-setup; do
+            actual=$("dist/$binary${{ matrix.ext }}" --version)
+            expected="$binary ${RELEASE_TAG#v}"
+            if [[ "${actual%$'\r'}" != "$expected" ]]; then
+              echo "::error::Expected '$expected', got '$actual'"
+              exit 1
+            fi
+          done
+          dist/mirage-publish${{ matrix.ext }} --help
+          dist/mirage-setup${{ matrix.ext }} --help

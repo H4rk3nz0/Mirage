@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/prepare-lock
 
       - name: Build the recorder
         run: cargo build --locked -p mirage-cover --bin mirage-cover-record

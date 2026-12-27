@@ -15,6 +15,10 @@ then, pre-releases may make breaking changes between versions.
   All targets in a run share the same resolved dependencies.
 - Android builds use the same NDK directory for both environment variables.
 
+### Security
+
+- Updated the pinned `curve25519-dalek` dependency to 4.1.4 and `rustix` to 1.1.6.
+
 ## [0.2.1-alpha.1] - 2026-12-27
 
 ### Added

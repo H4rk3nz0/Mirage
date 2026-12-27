@@ -1,0 +1,27 @@
+name: Prepare workspace lockfile
+description: Resolve once on the runner and share the exact Cargo.lock with all targets.
+outputs:
+  artifact:
+    description: Lockfile artifact for this workflow attempt
+    value: workspace-lock-${{ github.run_attempt }}
+  sha256:
+    description: SHA-256 of the resolved Cargo.lock
+    value: ${{ steps.resolve.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve Cargo workspace
+      id: resolve
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo tree --workspace --depth 0
+        cargo tree --locked --workspace --depth 0 > /dev/null
+        python3 .github/scripts/check_workspace_lock.py
+        digest=$(sha256sum Cargo.lock)
+        echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: workspace-lock-${{ github.run_attempt }}
+        path: Cargo.lock
+        if-no-files-found: error

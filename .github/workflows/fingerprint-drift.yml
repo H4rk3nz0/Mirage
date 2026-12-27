@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/prepare-lock
       - name: Run the pinned JA3 tests
         run: |
           cargo test --locked -p mirage-transport-reality --lib tls_fingerprint:: -- --nocapture

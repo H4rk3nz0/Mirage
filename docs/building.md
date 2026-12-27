@@ -5,6 +5,17 @@ the directory that contains `Cargo.toml` and `Cargo.lock`. Windows,
 Linux and macOS use the same Rust sources. The mobile bindings live under
 `bindings/android` and `bindings/ios` and require their platform SDKs.
 
+Keep the hidden `.github` and `.cargo` directories when copying source.
+The Rust tests include a JSON fixture from `.github/fixtures` at compile time.
+Change the version in the workspace manifest and add its changelog entry.
+CI, mobile builds and releases refresh `Cargo.lock` once and share it with
+the platform jobs. The local release script also refreshes it before building.
+For a direct local build after editing the manifest, use `cargo build`.
+Cargo updates the lockfile automatically. The release jobs use `--locked`
+after the shared file is ready. If the lockfile is missing, Cargo prefers
+dependencies compatible with the workspace Rust version. Download the
+release's `Cargo.lock` alongside the source to reuse its exact versions.
+
 The optional `-windows-x64.zip` contains prebuilt Windows programs.
 The [Linux x86-64 preview](linux-cli-checks.md) contains five command-line
 programs cross-compiled on Windows and tested under Alpine Linux in QEMU.

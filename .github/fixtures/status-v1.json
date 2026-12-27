@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "version": "0.2.0-alpha.3",
+  "local_bind": "127.0.0.1:1080",
+  "active_sessions": 2,
+  "total_sessions": 8,
+  "uptime_secs": 73,
+  "total_bytes_up": 1024,
+  "total_bytes_down": 2048,
+  "mux_carriers": 1,
+  "mux_streams": 2,
+  "egress_verified": true,
+  "egress_verified_since_unix": 1700000000,
+  "discovery_channels": [],
+  "discovered_count": 0,
+  "discovery_active": false,
+  "paranoid": false
+}

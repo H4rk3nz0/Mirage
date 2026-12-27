@@ -115,7 +115,7 @@ x25519-dalek = { version = "=2.0.1", features = ["static_secrets", "zeroize"] }
 # invite vouching). Pinned to the SAME version ed25519-dalek/x25519-dalek already
 # pull in transitively, so this adds no new crate to the supply chain - it only
 # exposes the group ops as a direct dependency.
-curve25519-dalek = { version = "=4.1.3", features = ["zeroize"] }
+curve25519-dalek = { version = "=4.1.4", features = ["zeroize"] }
 blake3 = { version = "=1.8.4", features = ["zeroize"] }
 sha1 = "0.10"
 chacha20poly1305 = "=0.10.1"

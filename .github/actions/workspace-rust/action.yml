@@ -1,0 +1,23 @@
+name: Workspace Rust
+description: Use the checked-in Rust toolchain, show diagnostics and isolate build caches.
+runs:
+  using: composite
+  steps:
+    - name: Resolve rust-toolchain.toml
+      shell: bash
+      run: |
+        set -euo pipefail
+        # rustup reads the repository pin and installs its declared components.
+        rustup show active-toolchain
+        rustc -vV
+        cargo -V
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+    - name: Check workspace and locked dependency resolution
+      shell: bash
+      run: cargo tree --locked --workspace --depth 0

@@ -4,20 +4,49 @@ name: Mobile (PR validation)
 on:
   pull_request:
     paths:
-      - 'crates/mobile-ffi/**'
-      - 'crates/client/**'
-      - 'crates/tun/**'
+      # The embedded client depends on most of the workspace.
+      - 'crates/**'
+      - 'third_party/**'
       - 'bindings/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/actions/prepare-lock/**'
+      - '.github/scripts/check_workspace_lock.py'
+      - '.github/scripts/*mobile*'
+      - '.github/scripts/*release*'
       - '.github/workflows/mobile.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 5
 
 jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.lock.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-lock
+        id: lock
+
   android:
+    needs: lockfile
     name: Android (${{ matrix.abi }})
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -30,31 +59,35 @@ jobs:
             target: x86_64-linux-android
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
 
-      - name: Install Rust 1.87 with the Android target
-        run: rustup toolchain install 1.87 --profile minimal --target ${{ matrix.target }}
+      - name: Install workspace Rust with the Android target
+        run: |
+          rustup show active-toolchain
+          rustup target add ${{ matrix.target }}
 
       - name: Set up NDK
-        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+        run: bash .github/scripts/check_mobile_ndk.sh
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --locked --version 4.1.2
 
-      - name: Cache cargo registry + target
+      - name: Cache Cargo dependencies only
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: mobile-android-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            mobile-android-${{ matrix.target }}-
+          key: package-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
-      - name: Build .so
+      - name: Build .so and check ABI and JNI exports
         run: |
           cargo ndk -t ${{ matrix.abi }} -o jniLibs \
             build --locked --release -p mirage-mobile-ffi
+          bash .github/scripts/check_mobile_artifact.sh android ${{ matrix.abi }} \
+            "jniLibs/${{ matrix.abi }}/libmirage_mobile_ffi.so"
 
       - name: Upload jniLibs
         uses: actions/upload-artifact@v4
@@ -65,38 +98,45 @@ jobs:
 
   # Build device and simulator slices into an XCFramework.
   ios:
+    needs: lockfile
     name: iOS (XCFramework)
     runs-on: macos-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.lockfile.outputs.artifact }}
 
-      - name: Install Rust 1.87 with the iOS targets
-        run: rustup toolchain install 1.87 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Install workspace Rust with the iOS targets
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
-      - name: Cache cargo registry + target
+      - name: Cache Cargo dependencies only
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: mobile-ios-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            mobile-ios-
+          key: package-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Build staticlib (device + simulator)
         run: |
-          cargo +1.87 build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios
-          cargo +1.87 build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios-sim
+          cargo build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios
+          cargo build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios-sim
 
-      - name: Assemble XCFramework
+      - name: Assemble XCFramework and check headers and C exports
         run: |
+          mkdir ios-headers
+          cp bindings/ios/mirage.h ios-headers/
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libmirage_mobile_ffi.a \
-                -headers bindings/ios \
+                -headers ios-headers \
             -library target/aarch64-apple-ios-sim/release/libmirage_mobile_ffi.a \
-                -headers bindings/ios \
+                -headers ios-headers \
             -output Mirage.xcframework
+          bash .github/scripts/check_mobile_artifact.sh ios Mirage.xcframework
 
       - name: Upload XCFramework
         uses: actions/upload-artifact@v4
