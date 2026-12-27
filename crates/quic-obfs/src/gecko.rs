@@ -184,7 +184,7 @@ struct Partial {
 }
 
 /// Reassembles Gecko fragment frames back into whole datagrams. Evicts the
-/// oldest partial groups beyond [`MAX_GROUPS`] so a flood of never-completed
+/// oldest partial groups beyond `MAX_GROUPS` so a flood of never-completed
 /// groups can't grow memory unboundedly.
 #[derive(Default)]
 pub struct Reassembler {

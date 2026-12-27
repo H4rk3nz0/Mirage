@@ -49,7 +49,6 @@ use mirage_session::{HandshakeInitiator, SessionFramer, SessionStream};
 use mirage_transport::{ClientTransport, DialInputs, DuplexStream};
 use std::sync::Arc;
 use std::time::Duration;
-use zeroize::Zeroizing;
 
 // ConnHandle - runtime-owned circuit state
 
@@ -260,7 +259,7 @@ impl HopRuntime for SingleTransportHopRuntime {
             .tokens
             .next_token()
             .ok_or_else(|| RuntimeError::Other("no capability tokens available".into()))?;
-        let (session, mlkem_ss, session_binding) = run_handshake_initiator(
+        let (session, keys) = run_handshake_initiator(
             stream,
             &self.client_static_sk,
             &spec.static_pk,
@@ -269,8 +268,6 @@ impl HopRuntime for SingleTransportHopRuntime {
         )
         .await?;
 
-        // 3. Derive per-hop circuit keys.
-        let keys = derive_hop_keys_from_handshake(&mlkem_ss, &session_binding);
         Ok((
             TransportConn {
                 session: tokio::sync::Mutex::new(session),
@@ -464,6 +461,7 @@ impl HopRuntime for SingleTransportHopRuntime {
                 .map_err(|_| RuntimeError::HopHandshake {
                     hop_idx: next_hop_idx,
                 })?;
+        let keys = derive_hop_keys_from_handshake(mlkem_ss, &circuit_binding);
         let (msg_3, _session_keys) =
             initiator
                 .write_message_3()
@@ -511,7 +509,6 @@ impl HopRuntime for SingleTransportHopRuntime {
             }
         }
 
-        let keys = derive_hop_keys_from_handshake(&mlkem_ss, &circuit_binding);
         Ok(keys)
     }
 
@@ -562,15 +559,14 @@ fn hop_endpoint_to_discovery(ep: &HopEndpoint) -> Result<Endpoint, &'static str>
 }
 
 /// Run the initiator side of the Mirage handshake by hand.
-/// Returns the post-handshake `SessionStream` plus the bytes the
-/// circuit layer needs for hop-key derivation.
+/// Derive hop keys while the session owns the shared secret.
 async fn run_handshake_initiator(
     mut stream: DuplexStream,
     client_static_sk: &[u8; 32],
     bridge_static_pk: &[u8; 32],
     token: &CapabilityToken,
     deadline: Duration,
-) -> Result<(SessionStream<DuplexStream>, Zeroizing<[u8; 32]>, [u8; 32]), RuntimeError> {
+) -> Result<(SessionStream<DuplexStream>, HopKeys), RuntimeError> {
     let result = tokio::time::timeout(deadline, async move {
         let mut initiator = HandshakeInitiator::new(client_static_sk, bridge_static_pk, token)
             .map_err(|e| RuntimeError::Other(format!("HandshakeInitiator::new: {e}")))?;
@@ -599,12 +595,10 @@ async fn run_handshake_initiator(
             .map_err(|_| RuntimeError::HopHandshake { hop_idx: 0 })?;
         debug_assert_eq!(m3.len(), MSG_3_LEN_WITH_TOKEN);
 
-        // Snapshot key material the circuit layer needs BEFORE
-        // SessionFramer consumes the keys.
-        // Snapshot K_pq in a Zeroizing wrapper so this copy (and everything it
-        // threads into for onion-key derivation) wipes on drop.
-        let mlkem_ss = Zeroizing::new(session_keys.mlkem_ss);
-        let session_binding = session_keys.session_binding;
+        let hop_keys = derive_hop_keys_from_handshake(
+            session_keys.mlkem_ss.as_bytes(),
+            &session_keys.session_binding,
+        );
 
         // Pad msg 3 up to the common FS floor (315) exactly like the single-hop
         // client path, so a relay-to-relay handshake's msg-3 length is
@@ -621,7 +615,7 @@ async fn run_handshake_initiator(
                 .map_err(|e| RuntimeError::Other(format!("SessionFramer: {e}")))?;
         let session = SessionStream::new(framer, stream);
 
-        Ok::<_, RuntimeError>((session, mlkem_ss, session_binding))
+        Ok::<_, RuntimeError>((session, hop_keys))
     })
     .await;
 

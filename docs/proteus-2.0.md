@@ -1,5 +1,12 @@
 # Proteus 2.0
 
+Implementation status, 11 November 2026: the replay channel is live; the
+multi-carrier and stream-class primitives described below are tested but are
+not connected to the production path. Token-allocation invariance does not
+establish identical packets under load or a genuine session lifecycle. The
+[successor study](proteus-successor-study.md#what-the-current-code-actually-does)
+records these integration limits and the resulting research direction.
+
 What the traffic shaper is, what each mechanism does, and the measurement that
 justifies it. Written to be read without knowing how it was arrived at; the
 history and the failure modes behind it are in `measurement-methodology.md`.
@@ -297,14 +304,15 @@ constraint.
 
 ### What this means for the claim
 
-2.0 is a **fidelity and integrity release**, not a capacity or unlinkability release.
-What it improves is how faithfully a single session resembles its capture, and how much
-of that claim is actually verified rather than asserted. What it does not improve is
-how many sessions can share a library before repeating, how long one session can safely
-run, or whether the shaping matters relative to model error.
+Version 2.0 improves how closely a single session follows its capture and
+how much of that fidelity the checks verify. It does not extend the safe
+duration of a session or increase the number of sessions that can share
+a library before traces repeat. The effect of shaping relative to model
+error remains unresolved.
 
-Read the security claim accordingly: **strong on per-session envelope fidelity and on
-active-probe resistance; unquantified on long-run and cross-session linkability.**
+The evidence is strongest for per-session envelope fidelity and
+active-probe resistance. **Long-run and cross-session linkability
+remain unquantified.**
 
 ---
 
@@ -337,5 +345,3 @@ needs its own measurement.
 | Chrome ClientHello template | a Chrome packet capture; only Firefox is installed |
 | trace library at scale | a re-take with the fixed tap (`started_at_s`) |
 | carrier-count sweep | not driveable through the CONNECT tap; needs a raw capture |
-
-**Next session starts here**, not from archaeology.

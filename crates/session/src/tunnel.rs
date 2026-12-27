@@ -75,7 +75,7 @@ where
 /// `[max(msg.len(), floor), max(msg.len(), floor) + HS_PAD_MAX]`. Used for
 /// message 3 with `floor = MSG_3_LEN_WITH_FS_TOKEN` (315): the legacy (203) and
 /// forward-secure (315) forms would otherwise occupy DIFFERENT padded windows
-/// whose tails ([203,314] vs [1227,1338]) partition the client population by
+/// whose tails (`[203,314]` vs `[1227,1338]`) partition the client population by
 /// token type even through an encrypting outer transport's record sizes
 /// (red-team #18/#20). Padding both up from the common 315 floor makes their
 /// size distributions identical. Backward compatible: an old client still pads

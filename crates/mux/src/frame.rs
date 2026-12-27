@@ -112,13 +112,18 @@ impl MuxFrame {
 
     /// Serialize to wire bytes.
     pub fn encode(&self) -> Vec<u8> {
-        let total = self.wire_size();
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(&(total as u16).to_be_bytes());
+        let mut out = Vec::with_capacity(self.wire_size());
+        self.append_to(&mut out);
+        out
+    }
+
+    /// Append directly to the writer's reusable batch, without a temporary
+    /// serialized frame per payload.
+    pub(crate) fn append_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.wire_size() as u16).to_be_bytes());
         out.extend_from_slice(&self.stream_id.to_be_bytes());
         out.push(self.command as u8);
         out.extend_from_slice(&self.body);
-        out
     }
 
     /// Encode into a caller-provided buffer. Returns the byte count

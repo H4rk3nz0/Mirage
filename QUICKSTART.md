@@ -1,57 +1,38 @@
-# Mirage - Quickstart
+# Mirage quick start
 
-Deploy a Mirage proxy from a clean checkout: a **single bridge + client**
-(standalone) or a **two-bridge cohort** (fleet). Copy-paste configs included.
+Start with one bridge and one client. For a second bridge, see
+[two-bridge setup](#two-bridge-cohort-setup-alpha-cooperation-features).
 
-**Status: 0.2.0-alpha.3, early alpha. APIs, config fields, and wire formats
-may change before a stable release. Test on non-hostile networks first.**
-
----
+Version 0.2.0-alpha.3 is an early alpha. APIs, configuration fields and
+wire formats may change. Use a test network first.
 
 ## What you get in this alpha
 
-| Feature | Status |
-|---------|--------|
-| Post-quantum Noise-XX + ML-KEM-768 handshake | [ok] |
-| SOCKS5-over-Mirage proxy | [ok] |
-| Transparent system-wide VPN (TUN device, no per-app config) | [ok] built into `mirage-client`; set `"tun_enabled": true` and grant the required OS privileges. TCP **and** UDP (DNS/QUIC) tunneled. |
-| Multi-hop onion relay (per-hop capability-token auth) | [ok] relay engine + bridge-to-bridge dialer; operator-enabled. No single hop sees both source and destination. |
-| Reality TLS carrier (DPI bypass) | [ok] |
-| obfs-tcp transport (signature bypass) | [ok] |
-| Shadowsocks-2022 carrier (`2022-blake3-chacha20-poly1305`) | [ok] new in alpha.2 |
-| WebSocket tunnel carrier (CDN-fronted, RFC 6455) | [ok] new in alpha.2 |
-| Meek HTTP long-poll carrier (domain-fronted) | [ok] new in alpha.2 |
-| VLESS framing layer (UUID auth, no overhead crypto) | [ok] new in alpha.2 |
-| Single-port protocol mux (auto-detects transport on 443) | [ok] new in alpha.2 |
-| Hysteria2 QUIC carrier (UDP/BBR, auth-token protected) | [ok] new in alpha.2 |
-| DoH tunnel carrier (DNS-over-HTTPS mimicry) | [ok] new in alpha.2 |
-| Per-transport Prometheus metrics (9 transport buckets) | [ok] new in alpha.2 |
-| Gossip safety warning (public `gossip_bind` without `gossip_bind_public_ok`) | [ok] new in alpha.2 |
-| Adaptive client routing (EMA latency per bridge entry) | [ok] new in alpha.2 |
-| Multi-bridge client pool (`MultiEntryPool`) | [ok] |
-| Cohort P2P gossip (4 event types) | [ok] |
-| Probe-scan detection + cross-bridge soft-block | [ok] |
-| Token-burn propagation (cross-bridge replay prevention) | [ok] |
-| Load-signal gossip (route around overloaded peers) | [ok] |
-| Liveness heartbeats (distinguish dead from idle) | [ok] |
-| Persistent on-disk replay log | [ok] |
-| Session refresh tokens | [ok] |
-| Per-invite claim service | [ok] |
-| Prometheus metrics | [ok] |
+The client provides a local SOCKS5 proxy. Optional TUN mode routes TCP
+and UDP traffic and requires OS privileges. The client and bridge use
+Noise XX with ML-KEM-768. Multi-hop routing can fall back to the entry
+bridge alone when no other peer qualifies.
 
----
+See [features](docs/features.md) for carriers and [metrics](#metrics-optional)
+for monitoring.
+The [protocol map](docs/protocol-map.md) lists support by component,
+including transports available only in the library or bridge.
 
 ## Prerequisites
 
-```
-# The repo pins its toolchain in rust-toolchain.toml (currently 1.87);
-# rustup reads it automatically, so you only need rustup installed.
-cargo build --release             # from repo root
+Install Rust with rustup. From the repository root, build with the
+[project toolchain](rust-toolchain.toml).
+
+```sh
+cargo build --locked --release
 ```
 
-Binaries land in `target/release/`:
+The commands below use the programs in `target/release/`.
+
+
 - `mirage-bridge` - bridge daemon
 - `mirage-client` - client daemon (SOCKS5 local proxy)
+- `mirage-setup` - interactive configuration wizard
 - `mirage-keygen` - key + invite generator
 - `mirage-publish` - Nostr/DNS/DHT announcement publisher
 
@@ -59,35 +40,35 @@ Binaries land in `target/release/`:
 
 ## Minimal single-bridge setup (no cohort)
 
-### 1. Generate key material
+### 1. Create a matching pair
+
+Select **New deployment**. Choose private output paths outside the source
+tree and an address your clients can reach. The default **Balanced** profile
+enables Reality and Hysteria2. Supply the deployment's Reality hostname.
+If you enable Proteus, the wizard asks each machine's recording preference
+separately. Automatic recording defaults to **No**. For each machine
+where you decline, supply its [local trace library path](docs/operators.md#9-proteus--paranoid-mode-optional).
 
 ```sh
-./target/release/mirage-keygen \
-  --bridge-endpoint 1.2.3.4:8443 \
-  --tokens 16 \
-  > bootstrap.json
+./target/release/mirage-setup
 ```
 
-The output contains:
-- `bridge_x25519_sk_hex` - bridge X25519 static secret
-- `bridge_ed25519_pk_hex` / `bridge_ed25519_sk_hex` - bridge Ed25519 identity
-- `operator_ed25519_pk_hex` - operator trust anchor
-- `invite` - share this with clients
+Review all output paths. Keep the bridge configuration private. The wizard
+stores the invite in the client file and omits it from the summary.
+Share only the client file with its intended user. The **Bridge only**
+workflow saves a separate invite file instead. Public DHT discovery is
+opt-in. Replace the example file paths below with the paths you chose.
 
-### 2. Write bridge config (`bridge.json`)
+### 2. Check both files offline
 
-```json
-{
-  "bind": "0.0.0.0:8443",
-  "bridge_x25519_sk_hex": "<from bootstrap.json>",
-  "bridge_ed25519_pk_hex": "<from bootstrap.json>",
-  "bridge_ed25519_sk_hex": "<from bootstrap.json>",
-  "operator_ed25519_pk_hex": "<from bootstrap.json>",
-  "replay_log_path": "/var/lib/mirage/replay.log",
-  "max_concurrent_sessions": 4096,
-  "anonymize_target_logs": true
-}
+```sh
+./target/release/mirage-bridge bridge.json --check-config
+./target/release/mirage-client client.json --check-config
 ```
+
+Compare the reported padding, multiplexing and Proteus settings. Review
+the listener scopes and the bridge's log privacy settings. These commands
+can run while an existing deployment is using the ports.
 
 ### 3. Run the bridge
 
@@ -95,48 +76,57 @@ The output contains:
 ./target/release/mirage-bridge bridge.json
 ```
 
-Add `--admin-ui` to also serve a local admin web UI on `http://127.0.0.1:3825`
-(live counters, edit the config, restart the service). It prints a one-time
-tokenized URL; keep it on loopback. See [operators.md §8](docs/operators.md#8-admin-web-ui-optional).
+Add `--admin-ui` to enable the local dashboard. The bridge writes its access URL
+to a private file. See the [operator guide](docs/operators.md#8-admin-web-ui-optional).
 
-### 4. Write client config (`client.json`)
+### 4. Check connectivity and run the client
 
-```json
-{
-  "local_bind": "127.0.0.1:1080",
-  "invite": "<invite string from bootstrap.json>"
-}
-```
-
-### 5. Run the client
+On the client machine, use the client file from step 1. The first command
+performs a live TCP check. It cannot verify a complete session or a UDP path.
 
 ```sh
+./target/release/mirage-client doctor client.json
 ./target/release/mirage-client client.json
-# Now curl --proxy socks5h://127.0.0.1:1080 https://example.com
+```
+
+With the client running, test the default proxy in a separate terminal.
+
+```sh
+curl --proxy socks5h://127.0.0.1:1080 https://example.com
 ```
 
 ---
 
 ## Two-bridge cohort setup (alpha cooperation features)
 
-The cohort cooperation stack is the distinguishing feature of Mirage:
-multiple bridges coordinate so a probe that gets blocked at one bridge
-is instantly blocked at all others, and a token burned at one bridge
-cannot be replayed at any peer.
+Bridges can share signed events over a private management network.
+Delivery depends on peer connectivity. Keep local replay protection
+enabled on each bridge.
 
 ### 1. Generate keys for both bridges
 
+Unlike the setup wizard, `mirage-keygen` writes secret JSON to standard
+output. Use a new file in a private directory outside the repository.
+The following POSIX shell example restricts new files to your account.
+Set `PRIVATE_DIR` to your private directory first.
+
 ```sh
+umask 077
 ./target/release/mirage-keygen \
-  --bridge-endpoint 1.2.3.4:8443 \
-  --cohort-endpoint 5.6.7.8:8443 \
+  --bridge-endpoint 192.0.2.10:8443 \
+  --cohort-endpoint 192.0.2.20:8443 \
   --tokens 16 \
-  > cohort.json
+  > "${PRIVATE_DIR:?set PRIVATE_DIR}/cohort.json"
 ```
 
-`cohort.json` contains sections for `bridge` (primary) and `cohort[]`
-(peers). Grab each bridge's `bridge_ed25519_pk_hex` - you need both
-pks in both bridges' `gossip_authorized_peer_pks` lists.
+Replace the example public and management addresses with your own.
+In `cohort.json`, the primary bridge is under `bridge` and its peer is
+under `cohort.bridges[0]`. Each has an `ed25519_pk_hex` public key. List
+the other bridge's public key in `gossip_authorized_peer_pks`. Each
+bridge automatically authorizes its own key. Keep the combined file
+private and copy only the relevant keys into each bridge configuration.
+The fragments below omit carrier settings. Retain compatible settings
+for the clients of each bridge.
 
 ### 2. Bridge A config (`bridge-a.json`)
 
@@ -149,10 +139,9 @@ pks in both bridges' `gossip_authorized_peer_pks` lists.
   "operator_ed25519_pk_hex": "<operator pk>",
   "replay_log_path": "/var/lib/mirage/bridge-a-replay.log",
 
-  "gossip_bind": "0.0.0.0:9443",
-  "gossip_peers": ["5.6.7.8:9443"],
+  "gossip_bind": "10.0.0.10:9443",
+  "gossip_peers": ["10.0.0.20:9443"],
   "gossip_authorized_peer_pks": [
-    "<bridge-A ed25519 pk>",
     "<bridge-B ed25519 pk>"
   ],
   "gossip_probe_threshold": 5
@@ -172,105 +161,56 @@ Mirror config for bridge B, with gossip_peers pointing at A.
   "operator_ed25519_pk_hex": "<operator pk>",
   "replay_log_path": "/var/lib/mirage/bridge-b-replay.log",
 
-  "gossip_bind": "0.0.0.0:9443",
-  "gossip_peers": ["1.2.3.4:9443"],
+  "gossip_bind": "10.0.0.20:9443",
+  "gossip_peers": ["10.0.0.10:9443"],
   "gossip_authorized_peer_pks": [
-    "<bridge-A ed25519 pk>",
-    "<bridge-B ed25519 pk>"
+    "<bridge-A ed25519 pk>"
   ]
 }
 ```
 
-### 4. Start both bridges
+### 4. Check and start each bridge
+
+Run the commands for A on its server. On B use `bridge-b.json` instead.
+Confirm that the gossip listener is restricted to the management network.
 
 ```sh
-./target/release/mirage-bridge bridge-a.json &
-./target/release/mirage-bridge bridge-b.json &
-```
-
-On startup each bridge logs:
-
-```
-INFO cohort gossip: P2P transport bound  bind=0.0.0.0:9443 authorized_pks=2
-INFO cohort gossip: full cooperation stack active (probe-defense, replay-coord, distress, heartbeat)
+./target/release/mirage-bridge bridge-a.json --check-config
+./target/release/mirage-bridge bridge-a.json
 ```
 
 ### 5. Client config with multi-entry pool
 
-A client can hold connections to both bridges simultaneously, routing
-around whichever is down or overloaded:
-
-```json
-{
-  "local_bind": "127.0.0.1:1080",
-  "invite": "<multi-bridge invite from cohort.json>"
-}
-```
+The `invite.url` in `cohort.json` is for the primary bridge. To configure
+two entries explicitly, obtain an invite for each bridge and use the
+[`invites` array](docs/getting-started.md#command-line) with matching
+carrier settings. Never distribute `cohort.json` to clients.
 
 ---
 
-## Reality TLS carrier (recommended for censored networks)
+## Reality TLS carrier
 
-Add to bridge config:
-
-```json
-{
-  "reality_enabled": true,
-  "reality_cover_addrs": [
-    "www.cloudflare.com:443",
-    "www.fastly.com:443",
-    "www.akamai.com:443",
-    "www.edgecast.com:443"
-  ]
-}
-```
-
-Add to client config:
-
-```json
-{
-  "reality_enabled": true,
-  "reality_sni": "www.cloudflare.com",
-  "reality_tls_fingerprint": "chrome-desktop"
-}
-```
+The wizard asks for a deployment-specific hostname and writes the paired
+configuration. Setup leaves the hostname unresolved. A live
+`mirage-bridge bridge.json --doctor` check contacts the configured Reality
+destinations. The separate upstream test is opt-in through
+[`doctor_upstream`](docs/configuration.md#listener--limits).
 
 ---
 
 ## Single-port protocol mux (alpha.2)
 
-The bridge can listen on a single port (443) and auto-detect any supported
-transport based on the first bytes of each connection. Authentication
-failures are transparently forwarded to a cover destination so the bridge
-is indistinguishable from the cover service.
-
-Add to bridge config:
-
-```json
-{
-  "mux_enabled": true,
-  "reality_cover_addrs": ["www.cloudflare.com:443"]
-}
-```
-
-`mux_enabled` defaults to `true`. With it on, a single `bind` port handles
-Reality TLS, HTTP/WebSocket, obfs-tcp, Shadowsocks-2022, and VLESS clients
-simultaneously - no per-transport port assignment needed.
+`mux_enabled` defaults to `true` and lets several TCP carriers share
+the bridge listener. It is independent of `stream_mux_enabled`, which
+controls multiplexing within an established session. Review any forwarding
+destinations in the [bridge settings](docs/configuration.md#carriers-bridge-side).
 
 ---
 
 ## Shadowsocks-2022 carrier (alpha.2)
 
-Shadowsocks-2022 (`2022-blake3-chacha20-poly1305`) presents as high-entropy
-opaque bytes with no detectable header. All traffic appears as random noise.
-
-Generate a 32-byte PSK:
-
-```sh
-openssl rand -hex 32
-```
-
-Add to bridge config:
+The wizard generates a 32-byte shared secret when this carrier is enabled.
+Protect both configuration files. The bridge configuration contains this field.
 
 ```json
 {
@@ -286,8 +226,7 @@ Add to client config:
 }
 ```
 
-The client will use SS-2022 as the carrier instead of Reality TLS when this
-field is set. Both sides must use the same PSK.
+Both sides must use the same PSK. Other enabled carriers may also be used.
 
 ---
 
@@ -313,19 +252,19 @@ Add to client config:
 }
 ```
 
-For CDN fronting, point the CDN origin at the bridge IP and configure the
-client's `invite` to use the CDN hostname. The bridge serves cover traffic
-on non-WS connections so the CDN origin cannot distinguish bridge from a
-normal HTTP server.
+Keep the operator's signed invite intact. If the endpoint changes,
+obtain updated settings from the operator.
 
 ---
 
-## VLESS carrier (alpha.2)
+## VLESS framing
 
-VLESS uses UUID-based auth with zero overhead cryptography - the Noise-XX
-session provides all security. Widely supported by existing infrastructure.
+The UUID is a private credential sent before session encryption. Both
+endpoints need the same value and an encrypted outer transport. The client
+rejects raw TCP and dnstt with VLESS. For WebSocket, meek and DoH it also
+requires `carrier_tls: true`. These checks include fallback transports.
 
-Add to bridge config:
+Set the field in both configuration files.
 
 ```json
 {
@@ -333,37 +272,25 @@ Add to bridge config:
 }
 ```
 
-Both formats are accepted: `deadbeef12345678deadbeef12345678` and
-`deadbeef-1234-5678-dead-beefdeadbeef`. Use `mirage-keygen --vless` to
-generate a ready-to-paste UUID.
-
-VLESS clients send the standard VLESS header; the bridge validates the UUID
-and upgrades the connection to a Mirage session.
+Use the UUID generated for this deployment. Treat the file containing
+it as a secret. Run both offline checks before starting either daemon.
 
 ---
 
 ## Hysteria2 QUIC carrier (alpha.2)
 
-Hysteria2 runs over UDP/QUIC with BBR congestion control, making it effective
-on throttled or high-loss networks. Auth is a BLAKE3-derived 32-byte token sent
-before the Noise session (auth is inside Noise). By default the TLS cert is
-self-signed; to remove the self-signed-cert tell from active probers, serve a
-real leaf cert with `hysteria2_cert_der_path` + `hysteria2_key_der_path` (set
-both or neither).
+Hysteria2 uses UDP/QUIC. The Balanced profile enables it on the same
+port number as the TCP listener. The client uses the endpoint supplied
+in its invite. The offline checks cannot verify UDP connectivity.
 
 Add to bridge config:
 
 ```json
 {
-  "hysteria2_bind": "0.0.0.0:8444",
+  "hysteria2_enabled": true,
   "hysteria2_send_rate_mbps": 100
 }
 ```
-
-Optional hardening: set `"hysteria2_brutal": true` for loss-immune BRUTAL
-congestion control (only on genuinely hostile/lossy links - a constant send rate
-is itself a tell), and `"hysteria2_cert_der_path"` / `"hysteria2_key_der_path"`
-to serve a real cert. See [docs/configuration.md](docs/configuration.md#carriers-bridge-side).
 
 Add to client config:
 
@@ -374,29 +301,17 @@ Add to client config:
 }
 ```
 
-The client resolves the bridge address from the invite and connects via QUIC on
-the `hysteria2_bind` port. TCP and QUIC transports can coexist on the same bridge.
+An explicit `hysteria2_bind` overrides the UDP listener. Check the
+[bridge settings](docs/configuration.md#carriers-bridge-side) before
+changing it.
 
 ---
 
 ## DoH tunnel carrier (alpha.2)
 
-DNS-over-HTTPS mimicry: the connection looks like a HTTPS POST to `/dns-query`
-with `Content-Type: application/dns-message`. Effective against middleboxes that
-whitelist DoH resolvers (Cloudflare 1.1.1.1, Google 8.8.8.8).
-
-No explicit config needed - the mux auto-detects DoH requests by path + content-type.
-The client sends the standard 72-byte auth frame before the Noise session.
-
-To use a CDN-fronted DoH path, point the CDN origin at the bridge and configure:
-
-```json
-{
-  "ws_enabled": true
-}
-```
-
-(The mux handles both WS and DoH on the same HTTP listener.)
+The wizard leaves this carrier disabled when you leave the DoH domain
+blank. If enabled, the paired client uses the supplied `doh_front_domain`.
+The WebSocket setting alone does not enable DoH on the client.
 
 ---
 
@@ -408,56 +323,48 @@ To use a CDN-fronted DoH path, point the CDN origin at the bridge and configure:
 }
 ```
 
-Then `curl http://127.0.0.1:9100/metrics` for Prometheus text.
+Read the Prometheus metrics with `curl http://127.0.0.1:9100/metrics`.
 
 ---
 
 ## Security notes for alpha operators
 
-1. **Keep `bridge_ed25519_sk_hex` secret.** It signs gossip events;
-   a leaked key lets an adversary publish fake probe/burn/distress
-   events to your cohort.
+Keep `bridge_ed25519_sk_hex` private. Anyone with this key can sign false
+probe, token-burn and distress events.
 
-2. **`gossip_authorized_peer_pks` must be exact.** Events from
-   unlisted keys are silently dropped. If a peer's events aren't
-   propagating, verify both sides have each other's pk listed.
+Each bridge reads `gossip_authorized_peer_pks` at startup and drops
+events from unlisted keys. If events are missing, check that each peer
+lists the other's public key. When rotating keys, update all peer
+configurations together and restart the bridges.
 
-3. **`replay_log_path` prevents replay across restarts.** Without
-   it, a restart resets the replay set and a previously-burned token
-   could be replayed. Always set this in production.
+Check the replay log path in the offline summary and verify that the
+service account can write to it. With an empty `replay_log_path`, the
+bridge keeps replay history in memory and loses it on restart.
 
-4. **gossip port (`gossip_bind`) should NOT be publicly accessible.**
-   Bind to a management-network or VPN interface, or firewall it to
-   cohort peer IPs only. The gossip protocol authenticates events
-   cryptographically but the TCP listener itself has no authentication
-   layer - a flood of inbound connections would exhaust the
-   `max_inbound_connections=64` cap. The bridge emits a `WARN` at
-   startup if `gossip_bind` resolves to a public address; suppress it
-   only by also setting `gossip_bind_public_ok: true` in the config.
-
-5. **Alpha limitations:** Gossip peer keys are static (set at startup).
-   Dynamic peer authorization (authorized-key negotiation, key rotation
-   across cohort) is deferred to 0.2. For alpha, regenerating keys
-   requires updating all peer configs simultaneously.
+Restrict `gossip_bind` to a management network, a VPN or a firewall
+allowlist of peer IPs. Gossip events carry signatures, but the TCP
+listener accepts unauthenticated connections. A flood can exhaust the
+default `max_inbound_connections=64` limit. The bridge logs a warning at
+startup for a public bind unless `gossip_bind_public_ok` is set to `true`.
 
 ---
 
 ## Known alpha limitations
 
-- No Tor hidden-service endpoints (v0.2 roadmap)
-- Gossip peer authorization is static at startup
-- Distress/liveness dashboards not yet surfaced in metrics endpoint
-- `MultiEntryPool` client path uses latency-EMA routing; distress-signal weighted
-  routing from cohort gossip is v0.2
-- Hysteria2 defaults to a self-signed TLS cert; client skips cert verification (auth
-  is via the Noise session inside - correct by design, but looks scary in logs). Serve
-  a real cert with `hysteria2_cert_der_path`/`hysteria2_key_der_path` to avoid it.
+- There are no Tor hidden-service endpoints.
+- The metrics endpoint lacks distress and liveness dashboards.
+- `MultiEntryPool` chooses entries by recent latency. Cohort distress
+  signals have no effect on the weights.
+- Hysteria2 uses a self-signed TLS certificate by default. The client skips
+  certificate verification and authenticates the bridge in the Noise
+  session. To supply a certificate and key, set `hysteria2_cert_der_path`
+  and `hysteria2_key_der_path`.
 
 ---
 
 ## Reporting issues
 
-File bugs at the project issue tracker. When reporting:
-- Include `RUST_LOG=debug` output (with any bridge/operator keys redacted)
-- Note which cooperation events are or are not appearing in logs
-- Include the relevant config sections (redact all `_sk_` fields)
+Use the project issue tracker. Describe which events you expected and
+which appeared in the log. Include only the relevant settings and log
+lines. Remove credentials, invites, addresses, hostnames, private paths,
+admin URLs and all `_sk_` values before posting.

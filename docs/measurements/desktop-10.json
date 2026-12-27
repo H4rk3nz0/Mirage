@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "checkpoint": 10,
+  "date": "2026-12-27",
+  "platform": "Windows x64 29648",
+  "base_source_sha256": "9c039e7b261727a6e739e4c2c61f85af73c28926e4274fad8ef6a36da9f9866a",
+  "cargo_lock_sha256": "dbde0d7afe033d72679b24c5a5a34a2ad667e0bcf0f2b5bd24367a5971da8fc9",
+  "preview": {
+    "version": "0.2.0-alpha.3",
+    "archive_sha256": "1ec7ead5606992a388312dbda64e22da559ee6dcd8424692a1e636b31a432d9f",
+    "executables_sha256": {
+      "mirage-client-gui.exe": "b2db570bd78c912ff15abf0552107582ded805648fc5125ae69a60f455e34d88",
+      "mirage-client.exe": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63",
+      "mirage-bridge.exe": "f1dafbb6d7fd163e521946db08cc59601c89a6d41b389939cbb0bf5f60c49d9b",
+      "mirage-keygen.exe": "adeadb418d053adc3b2435ef5b266a5b4d9d900eed97c8999c91b1efc08848db",
+      "mirage-setup.exe": "785264f240e27af254ac5c0c756b1773c090871b993a9c04be1611b71043b448"
+    },
+    "rebuilt": [
+      "mirage-client-gui.exe"
+    ],
+    "unchanged_from_checkpoint": 8,
+    "compiler": "rustc 1.87.0",
+    "msvc": "14.52.36725",
+    "sdk": "10.0.28000.0",
+    "target": "x86_64-pc-windows-msvc",
+    "release": {
+      "lto": false,
+      "codegen_units": 16,
+      "incremental": false,
+      "features": "default",
+      "debug_symbols": false
+    }
+  },
+  "headless_desktop": {
+    "passed": 54,
+    "ignored_by_default": 6,
+    "renders_identical_to_preview_8": 18,
+    "render_sha256": {
+      "activity.bmp": "a1b0a50a78ceccd1e08d90c5a554dea1f82e53b016908f863b0cbcc8bcb2e04b",
+      "connected-2x.bmp": "8b31d3247a094d469a126dd2aeef33647bd1dbab169700a511a2e1cc8d85ec22",
+      "connected-420.bmp": "a1800a21e766976a4e0bdf9141c6d59ada7452cb78d457b25656436267c47957",
+      "connected-full.bmp": "c0150bdd51aa9ca0ed5a07f97ace1e0cc85826afdcb2cd0ed766d0568471b8e2",
+      "connected.bmp": "6660c66ddff37e173dacc0430ee8b7c4be68eb81ff7b76cd5d9f494b62bdf653",
+      "offline-2x.bmp": "26b9d098148b93cd55da40c45e04ec01ab167a389052ea315e9fa39d21c94833",
+      "offline-420.bmp": "4b6495531bfe362141b33c457f985ec45995f8556835a6673a78287f4f78d4d5",
+      "offline.bmp": "0b7598e56c8c2e4b2e064fa3d2d0625cc505dc05844cf9457ee852e71d9a8117",
+      "profiles.bmp": "f76cff07473a61730cd0cf3a262f0df586926d7e0a5e468b2198b2db0cf5043f",
+      "ready.bmp": "6beb0e30678d9b675bcfd9d7a779fb71829adbda0e42b1efb47011d3e0d44674",
+      "recovery-keyboard-420.bmp": "d8ea9fc09c28b561639a62f9419241c1280b2684de5212c5c49a040b40dfff01",
+      "stale.bmp": "03080735dbe83b7d779b0912cac359b12b10e387be74b6ffbdf5b0b6c46f2483",
+      "support-420-2x.bmp": "f2d99a4ba9d399e4f91bd30445082522a10e39f8f2b32203670fb93cf549584b",
+      "support-420.bmp": "e917fd69490aefd6b2008ec1de87b2f2de4397153d1f7e5a49b1823dcb7bbde7",
+      "support.bmp": "cd07f9f11b7475b40255bc8e678d682a84a55f253a0d3e21e54fa5b5215eadec",
+      "unverified-420.bmp": "dfdf9b7fa30b49ad78d39bb69fccb990e800740e74dd3f55c3260e2ba43cd68e",
+      "unverified.bmp": "2e32e1aad4d5e118133ea433655edc568708c1032f2a121edbea27fc3afa5f95",
+      "wildcard.bmp": "074304c445bd128e420114af6ef8cdcb902ae3f14b20a044dffef4ea8b5bf3d0"
+    },
+    "profile_fixture": "passed",
+    "native_clipboard": "pending",
+    "interactive_desktop": "pending"
+  },
+  "portable": {
+    "identical_runs_per_pair": 2,
+    "results": [
+      {
+        "schema_version": 1,
+        "scope": "windows-x64-portable-offline",
+        "packages": [
+          {
+            "milestone": 8,
+            "sha256": "3d496525d6f5ae2e1821d5a3329a0832a89aa733d7f78fd787ebcdbacbc2a1cb",
+            "version": "0.2.0-alpha.3",
+            "file_count": 11,
+            "gui_sha256": "d5bbac88fc30183535e83c7a7f8b6fdfd3cb258cedccfb40a29f39f46e2cf9ee",
+            "client_sha256": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63"
+          },
+          {
+            "milestone": 10,
+            "sha256": "1ec7ead5606992a388312dbda64e22da559ee6dcd8424692a1e636b31a432d9f",
+            "version": "0.2.0-alpha.3",
+            "file_count": 11,
+            "gui_sha256": "b2db570bd78c912ff15abf0552107582ded805648fc5125ae69a60f455e34d88",
+            "client_sha256": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63"
+          }
+        ],
+        "preflight": [
+          {
+            "reader": 10,
+            "writer": 8,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 10,
+            "writer": 10,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 8,
+            "writer": 8,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 8,
+            "writer": 10,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          }
+        ],
+        "mixed_package_rejected": true,
+        "rollback_after_failure": true,
+        "rollback_after_upgrade": true,
+        "synthetic_profile_bytes_preserved": true,
+        "configuration_files_preserved": 4,
+        "recovery": {
+          "schema_version": 1,
+          "checked_files": {
+            "package_files": 22,
+            "profile_store": 1,
+            "generated_configs": 4,
+            "rejected_config": 1
+          },
+          "read_only_fixture": "previous_client_config",
+          "permission_checks": [
+            "mode",
+            "windows_file_attributes",
+            "owner_group_dacl"
+          ],
+          "rejected_input": "client_cli_unsupported_invite_scheme",
+          "checkpoints": [
+            {
+              "phase": "baseline",
+              "active": 8,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "failed_swap_rollback",
+              "active": 8,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "upgraded",
+              "active": 10,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "rolled_back",
+              "active": 8,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            }
+          ]
+        },
+        "not_exercised": [
+          "installer",
+          "interactive_profile_load",
+          "live_session",
+          "unsupported_gui_profile_schema",
+          "system_driver_availability",
+          "driver_install_or_load",
+          "effective_access"
+        ]
+      }
+    ]
+  },
+  "windows_packaging": {
+    "scope": "local inspection only, no installation or driver loading",
+    "wix": "3.14.1.8722",
+    "nuget_wix_3_14_1_sha256": "15d50463c73dce31fbea5440ac33af47e92d54d4188166d207e9e39577b8fe0f",
+    "wintun_0_14_1_zip_sha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+    "full_validation": "pending, local inspection skipped ICE after the prior Windows Installer service failure",
+    "inspection_flags": [
+      "-sval",
+      "-sacl",
+      "-spdb"
+    ],
+    "ci_validation_enabled": true,
+    "baseline_wxs_from_checkpoint": 7,
+    "baseline_msi_sha256": "f4e1958a2ffe717103ce2c90ea42eb327a652cb369b909168b403032f2653260",
+    "inspected_msi": {
+      "msi_sha256": "68781c80c926839589c27ed5ba7a51aa5bfa4ce7e713f30e7e13cb0812f3a1f7",
+      "payload_sha256": {
+        "mirage-client-gui.exe": "b2db570bd78c912ff15abf0552107582ded805648fc5125ae69a60f455e34d88",
+        "mirage-client.exe": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63",
+        "wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
+      },
+      "version": "0.2.3"
+    },
+    "release_layout_zip_sha256": "03ee93bc41e264290e9b491175355087846b94b5d5d47f2c0736a4cb32de1795",
+    "zip_and_msi_match_originals": true,
+    "controls": {
+      "baseline": {
+        "InstallInitialize": 1500,
+        "ProcessComponents": 1600,
+        "RemoveExistingProducts": 1401
+      },
+      "candidate": {
+        "InstallInitialize": 1500,
+        "ProcessComponents": 1600,
+        "RemoveExistingProducts": 1501
+      },
+      "old_package_rejected": "unexpected MSI upgrade sequence",
+      "wrong_version_rejected": "unexpected MSI ProductVersion",
+      "stable_component_ids": [
+        "ClientExe",
+        "GuiExe",
+        "StartMenuShortcut",
+        "WintunDll"
+      ],
+      "distinct_product_codes": true,
+      "cleanup_table_removed": true,
+      "changed_input_same_length": "mirage-client-gui.exe",
+      "archive_rejected": "packaged bytes differ for mirage-client-gui.exe",
+      "msi_rejected": "MSI payload differs for mirage-client-gui.exe",
+      "package_bytes_unchanged": true
+    },
+    "native_installer_lifecycle": "pending",
+    "hardware_driver": "pending",
+    "distributed_msi": false,
+    "shortcut_marker_verified": true
+  },
+  "lifecycle": {
+    "test_exe_sha256": "4f3f6caa50960d6dc5af72eb8d479d53114a3b6353fbed51ed33f8d8cfd0b60f",
+    "report": "supervisors-3-windows.json",
+    "report_sha256": "4d1fec5831ff8ac2c7867d6ac76fbcb15d896349bd6de5676d7eac2e61361c4b",
+    "fixture_joins_ok": true,
+    "process_counts_ok": false,
+    "review_exit": 1
+  }
+}

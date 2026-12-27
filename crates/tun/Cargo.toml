@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Transparent system-wide VPN layer for Mirage: a userspace IP stack (smoltcp) that terminates every TCP flow off an OS TUN device and hands (target, byte-stream) pairs to the Mirage tunnel - no per-app SOCKS configuration."
+description = "TUN interface and userspace IP stack for Mirage"
 
 [dependencies]
 smoltcp = { workspace = true }

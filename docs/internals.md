@@ -1,128 +1,95 @@
 # Internals
 
-How Mirage is built, what crosses the wire, and what it changes versus the
-protocols it borrows from. This is the map for contributors and for anyone
-auditing the claims in the [security model](security-model.md).
-
-Mirage is a **framework stack**, not a single protocol: a session layer, a
-pluggable carrier layer, and a discovery layer, each independently swappable.
+See the [protocol map](protocol-map.md) for client and bridge support,
+and the [security model](security-model.md) for assumptions and limitations.
 
 ## Layers
 
-```
-        +---------------------------------------------+
-  app -> | SOCKS5  /  TUN netstack   (client ingress)   |
-        +---------------------------------------------+
-        | Session: Noise-XX + ML-KEM-768 + AEAD frames |  <- end-to-end auth + PQ
-        +---------------------------------------------+
-        | Circuit (optional): up to 3 onion hops       |  <- per-hop tokens
-        +---------------------------------------------+
-        | Carrier: Reality / WS / QUIC / meek / dnstt... |  <- wire mimicry
-        +---------------------------------------------+
-        | Discovery: Nostr / DNS-TXT / DHT rendezvous  |  <- finding bridges
-        +---------------------------------------------+
-```
+The client gets bridge details from an invite or explicit configuration.
+Optional discovery refreshes those details independently of application traffic.
 
-Each layer is a set of crates:
-
-- **Ingress** - `socks5`, `tun` (a userspace smoltcp netstack that terminates
-  every TCP/UDP flow off an OS TUN device).
-- **Session** - `session`, `crypto`. The client<->bridge cryptographic core.
-- **Circuit / onion** - `circuit`, `onion`, `runtime`. Multi-hop telescoping.
-- **Carriers** - `transport` (the `ClientTransport` trait) plus one crate per
-  carrier: `transport-reality`, `-ws`, `-hysteria2`, `-masque`, `-meek`,
-  `-shadowsocks`, `-vless`, `-doh`, `-dnstt`, `-webrtc`, `-obfs`, `-pad`,
-  `-mux`. A bridge classifies inbound connections with `transport-mux`.
-- **Discovery** - `discovery` plus `discovery-nostr`, `discovery-dns-txt`,
-  `discovery-dht`.
-- **Adaptivity** - `router`, `adversary`. Learns which carrier works on the
-  current network and steers accordingly.
-- **Roles** - `client`, `bridge`, `client-gui`, and the operator tools
-  (`mirage-setup`, `-keygen`, `-publish`, `-rotate`, `-cohort-refresh`).
+| Component | Role |
+|---|---|
+| `socks5`, `tun` | Accept application requests or IP traffic on the client. |
+| `client`, `bridge` | Select a configured carrier on the client and accept it at a compatible bridge listener. |
+| `transport-mux` | Dispatch incoming connections on a shared bridge listener. |
+| `transport-vless`, `transport-pad` | Provide optional pre-session authentication and stream padding, respectively. |
+| `session`, `crypto`, `spec` | Authenticate peers, protect frames, and define compatibility rules. |
+| `mux` | Share an established session across logical streams with per-stream flow control. |
+| `circuit`, `onion`, `runtime` | Support circuit relay through one or more bridges. |
+| `discovery`, `discovery-nostr`, `discovery-dns-txt`, `discovery-dht` | Publish and retrieve sealed bridge records. |
 
 ## Session layer
 
-Every client<->bridge session is a **Noise-XX** handshake hybridised with
-**ML-KEM-768**: the two Diffie-Hellman shared secrets and the post-quantum KEM
-secret are mixed into the traffic keys, so a future quantum adversary who
-recorded the session still cannot decrypt it. Application data flows in
-double-AEAD frames with a per-epoch time ratchet (a BLAKE3 key chain), so
-traffic keys roll forward and old keys cannot decrypt new frames.
+The [spec constants](../crates/spec/src/lib.rs) distinguish the package
+release, the documented protocol revision, and session wire compatibility.
+Both `SPEC_VERSION` and `MIN_SUPPORTED_SPEC_VERSION` are `0.1.0`.
+The handshake exchanges only the numeric `WIRE_VERSION`.
 
-Access is gated by **single-use capability tokens** minted from the operator
-key. Tokens are **forward-secret and epoch-scoped**: an online issuer that is
-compromised cannot forge tokens for past epochs. Spent tokens are burned in a
-replay set; clients honour signed **revocations** and drop revoked bridges.
+| Session rule | Current value |
+|---|---|
+| Wire version | Messages 1 and 2 carry a big-endian `u16`. Each receiver requires exactly `1`. |
+| Maximum frame plaintext | 16,384 bytes. The stream splits larger writes across frames. |
+| Frame overhead | A 2-byte length prefix and two 16-byte authentication tags. A full frame is 16,418 bytes before carrier overhead and optional padding. |
+| Key ratchet | The sender checks elapsed time on writes. The default interval is 3,600 seconds. |
+| Token expiry | The default verifier rejects a token when the current time exceeds its signed `expires_at` plus 60 seconds. |
+
+The session combines Noise XX and ML-KEM-768. Handshake message 3 carries
+the capability token inside the encrypted Noise payload. The bridge checks
+the token's signature, bridge binding, expiry, and replay state. It supports
+directly signed tokens and tokens with an inline epoch-key certificate.
+A bridge can also issue refresh tokens for subsequent sessions.
+
+A token can span several discovery epochs. The historical
+`CAPABILITY_TOKEN_WINDOW_SECONDS` alias refers to the discovery interval.
+The signed expiry determines the token's lifetime. Neither token expiry nor
+discovery rotation sets the session key ratchet schedule.
 
 ## Carrier layer
 
-A carrier moves an opaque byte stream under a chosen wire protocol. The
-current contract is the `ClientTransport` trait (dial -> duplex stream); the
-session layer rides inside. That abstraction also hides independent QUIC
-stream progress, which limits a future high-throughput H3 carrier.
+The [client](../crates/client/src/lib.rs) builds a pool of `TransportMode`
+entries from the configured carriers. Some implementations use the
+`ClientTransport` trait. The standard client also has dedicated dial paths.
+The session sees a duplex byte stream, so its frame boundaries can differ
+from both carrier records and network packets.
 
-- **Reality** sends a TLS-shaped handshake using a captured Firefox JA3 and
-  a corrected production extension order. Its full ClientHello and JA4 have
-  not been validated against a current browser capture. The bridge uses an
-  invite-key verification branch and a cover-matched response flight. An
-  unauthenticated prober can be forwarded to the cover, but measured timing
-  and connection-lifecycle differences remain.
-- **WebSocket** uses an HTTP Upgrade; the pre-session auth token rides
-  in a `Cookie` (where a long opaque value is ordinary), not in a Mirage-shaped
-  subprotocol.
-- **QUIC carriers** (Hysteria2, MASQUE/H3) use QUIC transport paths, with
-  optional datagram obfuscation. An obfuscated datagram is not thereby a
-  valid ordinary QUIC packet; native QUIC cover needs separate validation.
-- **meek / DoH** domain-front through a CDN. **dnstt** tunnels over DNS.
-- **obfs-tcp** is the lightest carrier: uniform-random bytes, no cover (see the
-  security model's note on entropy blocking).
-
-Pre-session **knocks** (obfs-tcp, WebSocket) are keyed on the per-bridge invite
-secret when one is provisioned, so a prober with only the scraped public key
-cannot forge them.
+VLESS sends a UUID before the session handshake. The client validates
+every configured carrier before dialing with this credential. WebSocket,
+meek, and DoH require client-originated TLS for VLESS. The TLS endpoint
+can still read the credential. See [privacy before the session](features.md#privacy-before-the-session)
+for the complete restrictions.
 
 ## Discovery layer
 
-Bridges are found without a central directory. Announcements - sealed bridge
-descriptors - are published to Nostr relays, DNS-TXT apexes, and the BitTorrent
-mainline DHT under **per-epoch rendezvous points** derived from a secret salt
-carried in the invite. An observer without the invite can compute neither the
-rendezvous location nor the decryption key, and cannot correlate an operator's
-announcements across epochs.
+Operators publish sealed bridge descriptors to Nostr relays, DNS TXT
+records, or the BitTorrent mainline DHT. Clients derive lookup locations
+from the invite's shared salt and a 3,600-second discovery epoch.
+The DHT uses a blinded Ed25519 publishing key per epoch. Invite holders
+can derive the public key needed to verify the record.
 
-The DHT rendezvous uses **additive Ed25519 key blinding** (the scheme Tor v3
-onion services use): the operator holds a long-term identity key; each epoch's
-publishing key is a public blinding of it. An invite-holder can derive the
-per-epoch *public* key - enough to locate and verify a record - but not the
-signing key, so cohort members can read the rendezvous yet cannot forge or evict
-it. Nostr per-epoch author keys are derived from an operator secret for the same
-reason.
+Sealing protects record contents. Relays, resolvers, and DHT peers may
+observe lookup timing and source addresses, even across epoch boundaries.
 
 ## Multi-hop
 
-A circuit telescopes through up to three bridges. The client extends one hop at
-a time, running a fresh per-hop handshake and presenting a per-hop capability
-token; each hop can unwrap only its own onion layer. Cells are fixed-size so hop
-count and payload length don't leak. No single hop learns both the client and
-the destination.
+The client can extend a circuit one bridge at a time, authenticating each
+hop separately. Enabling `circuit_relay` disables client stream multiplexing.
+The path has up to three hops. If the pool has no eligible additional bridge,
+the entry also serves as exit and sees both the client and the destination.
 
-## What Mirage changes vs. the protocols it borrows
-
-- **Reality** (vs. the original): additional ClientHello templating,
-  cipher-set and session-ticket handling, plus an epoch-ratcheted anti-probe
-  MAC. Full browser fidelity and real-cover probe equivalence remain open
-  measurement questions.
-- **Discovery** (vs. Tor bridges / static lists): no directory; per-epoch,
-  salt-gated, key-blinded rendezvous across three independent channels.
-- **Session** (vs. a plain Noise tunnel): ML-KEM hybrid, time-ratcheted frames,
-  and forward-secret single-use tokens with revocation.
-- **VPN** (vs. "bring up a TUN"): the client installs and later restores the
-  capture routes itself, and fails closed if it cannot.
+With separate entry and exit bridges, the entry sees the client's address
+and the exit sees the destination. Fixed-size cells still reveal traffic
+volume and timing. A common operator or colluding bridges may correlate
+activity at both ends.
 
 ## Testing
 
-The core is exercised by ~1,800 unit/integration tests and a Podman-based
-end-to-end cluster (`scripts/podman-e2e/`) that stands up real bridges and
-drives each carrier over the loopback network. Crypto-critical paths (the
-session handshake, DHT key blinding, the onion peel) have dedicated adversarial
-tests.
+Run the session compatibility, frame, and token tests from the workspace root.
+
+```sh
+cargo test --locked -p mirage-spec -p mirage-session
+```
+
+The [Podman integration scripts](../scripts/podman-e2e/) exercise client
+and bridge processes together. Successful connections test interoperability.
+They provide no measurement of privacy against a network observer.

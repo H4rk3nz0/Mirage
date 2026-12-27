@@ -29,9 +29,9 @@
 //!
 //! # Threat model fit
 //!
-//! - **T1 (signature DPI):** [ok] - traffic has the same shape as HTTPS POST to
+//! - **T1 (signature DPI):** `[ok]` - traffic has the same shape as HTTPS POST to
 //!   a public DNS resolver endpoint.
-//! - **T2 (active prober):** [ok] - the auth frame requires `bridge_static_pk`
+//! - **T2 (active prober):** `[ok]` - the auth frame requires `bridge_static_pk`
 //!   to forge; probers get an HTTP 400 response.
 //! - **T3 (ML on flow shape):** partial - long-polling rhythm is detectable
 //!   at the flow level; compose with jitter for fuller coverage.
@@ -118,7 +118,7 @@ where
 /// DoH-specific `Content-Type: application/dns-message` response header.
 ///
 /// See [`mirage_transport_meek::meek_bridge_serve_multconn`] for the full
-/// semantics of [`MeekServeOutcome`].
+/// semantics of [`MeekServeOutcome`](mirage_transport_meek::MeekServeOutcome).
 pub async fn doh_bridge_serve_multconn<S>(
     stream: S,
     config: &DohServerConfig,
@@ -147,8 +147,9 @@ where
 /// Steps:
 /// 1. Sends `POST /dns-query HTTP/1.1` with `Content-Type: application/dns-message`
 ///    and the 72-byte Mirage auth frame as the body.
-/// 2. Returns a [`MeekClientStream`] configured with `DoH` headers that the
-///    Mirage Noise session can drive like any other bidirectional stream.
+/// 2. Returns a [`MeekClientStream`](mirage_transport_meek::MeekClientStream)
+///    configured with `DoH` headers that the Mirage Noise session can drive
+///    like any other bidirectional stream.
 ///
 /// The `host` parameter is used as the HTTP `Host` header (the front domain
 /// for CDN-fronted `DoH`, or the bridge IP for direct connections).

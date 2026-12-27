@@ -55,7 +55,7 @@ pub const INVITE_VERSION_V0_1: u8 = 0x01;
 ///
 /// Spec §6.1 v0.1 describes a 64-byte form (32 B token_id + 32 B
 /// operator_sig). The implemented session-layer verifier
-/// ([`crate::token::TokenVerifier`]) consumes the richer 136-byte
+/// (`mirage_session::handshake::TokenVerifier`) consumes the richer 136-byte
 /// `CapabilityToken` form (token_id + bridge_pin + expires_at +
 /// 64 B Ed25519 sig). The invite carries that richer form so a
 /// freshly-unbundled client can present the token on its first
@@ -96,7 +96,7 @@ pub const INVITE_EXT_CLAIM_ID: u8 = 0x02;
 /// 4-byte body: `[port_base u16 BE][port_range u16 BE]`.
 ///
 /// When present, both bridge and client MUST compute the current-epoch
-/// and next-epoch derived ports via [`mirage_discovery::derive::derive_port`]
+/// and next-epoch derived ports via [`crate::derive::derive_port`]
 /// using the invite's `shared_salt`. The client tries the derived-port
 /// addresses before falling back to the static `bootstrap_announcement`
 /// endpoint. The bridge additionally binds on those derived ports via
@@ -143,7 +143,7 @@ pub const INVITE_EXT_FS_BOOTSTRAP_TOKENS: u8 = 0x08;
 ///
 /// The Reality carrier's auth probe MACs against the X25519 ECDH of a client
 /// ephemeral and the **bridge's static key** - whose PUBLIC half rides in the
-/// signed [`Announcement`](crate::wire::Announcement) on public discovery
+/// signed [`Announcement`] on public discovery
 /// channels. A censor who scrapes one announcement can therefore forge a valid
 /// probe and permanently confirm the IP is a Mirage bridge. When present, the
 /// client folds a per-epoch secret derived from THIS per-bridge root into the

@@ -42,18 +42,23 @@ pub const MAX_INNER_PAYLOAD: usize = 16_384;
 
 /// Build a single application_data record wrapping `payload`.
 pub fn wrap_app_data(payload: &[u8]) -> Result<Vec<u8>, RealityError> {
-    if payload.is_empty() {
+    let mut out = Vec::new();
+    append_app_data(&mut out, payload)?;
+    Ok(out)
+}
+
+/// Append a complete record to an existing write batch. A rejected length
+/// leaves previously encoded records intact.
+pub(crate) fn append_app_data(out: &mut Vec<u8>, payload: &[u8]) -> Result<(), RealityError> {
+    if payload.is_empty() || payload.len() > MAX_INNER_PAYLOAD {
         return Err(RealityError::TagMismatch);
     }
-    if payload.len() > MAX_INNER_PAYLOAD {
-        return Err(RealityError::TagMismatch);
-    }
-    let mut out = Vec::with_capacity(RECORD_HEADER_LEN + payload.len());
+    out.reserve(RECORD_HEADER_LEN + payload.len());
     out.push(RECORD_TYPE_APP_DATA);
     out.extend_from_slice(&LEGACY_RECORD_VERSION);
     out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     out.extend_from_slice(payload);
-    Ok(out)
+    Ok(())
 }
 
 /// Result of parsing one record from a wire buffer.
@@ -115,6 +120,16 @@ mod tests {
         let un = unwrap_app_data(&wire).unwrap().unwrap();
         assert_eq!(un.payload, payload);
         assert_eq!(un.consumed, wire.len());
+    }
+
+    #[test]
+    fn appending_records_preserves_existing_bytes_on_invalid_input() {
+        let mut wire = Vec::new();
+        append_app_data(&mut wire, b"abc").unwrap();
+        assert!(append_app_data(&mut wire, &[]).is_err());
+        assert!(append_app_data(&mut wire, &[0; MAX_INNER_PAYLOAD + 1]).is_err());
+        append_app_data(&mut wire, b"de").unwrap();
+        assert_eq!(wire, b"\x17\x03\x03\x00\x03abc\x17\x03\x03\x00\x02de");
     }
 
     #[test]

@@ -36,7 +36,7 @@
 //!   which is bounded by the cohort's authorized set. No
 //!   attacker-controlled growth.
 //! - **Replay**: 5-min freshness window in
-//!   [`MemoryGossip`]/[`TcpCohortGossip`] guards against
+//!   [`mirage_discovery::cohort_gossip::MemoryGossip`]/[`mirage_discovery::cohort_gossip_tcp::TcpCohortGossip`] guards against
 //!   captured-heartbeat replay.
 
 use mirage_crypto::ed25519_dalek::SigningKey;

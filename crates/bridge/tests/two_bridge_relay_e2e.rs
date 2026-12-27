@@ -338,7 +338,7 @@ async fn two_bridge_circuit_data_round_trip() {
     let msg2 = recv_len_prefixed(&mut session, circ_id, CMD_CREATED, CMD_CREATED_CONT).await;
     initiator.read_message_2(&msg2).unwrap();
     let (mlkem_ss, binding) = initiator.circuit_hop_binding().unwrap();
-    let entry_hop_keys = derive_hop_keys_from_handshake(&mlkem_ss, &binding);
+    let entry_hop_keys = derive_hop_keys_from_handshake(mlkem_ss, &binding);
 
     let mut circuit = Circuit::new();
     circuit.extend(entry_hop_keys).unwrap();
@@ -372,6 +372,7 @@ async fn two_bridge_circuit_data_round_trip() {
     let ext_msg2 = recv_len_prefixed(&mut session, circ_id, CMD_EXTENDED, CMD_EXTENDED_CONT).await;
     ext.read_message_2(&ext_msg2).unwrap();
     let (mlkem_ss1, binding1) = ext.circuit_hop_binding().unwrap();
+    let hop1_keys = derive_hop_keys_from_handshake(mlkem_ss1, &binding1);
     let (msg3, _keys) = ext.write_message_3().unwrap();
     let finish = ExtendFinishBody { hs_msg3: msg3 }.encode().unwrap();
     write_cell(
@@ -380,7 +381,6 @@ async fn two_bridge_circuit_data_round_trip() {
     )
     .await
     .unwrap();
-    let hop1_keys = derive_hop_keys_from_handshake(&mlkem_ss1, &binding1);
     circuit.extend(hop1_keys).unwrap();
     assert_eq!(circuit.hop_count(), 2, "2-hop circuit built");
 
@@ -634,6 +634,7 @@ where
     let msg2 = recv_len_prefixed(session, circ_id, CMD_EXTENDED, CMD_EXTENDED_CONT).await;
     init.read_message_2(&msg2).unwrap();
     let (ss, binding) = init.circuit_hop_binding().unwrap();
+    let hop_keys = derive_hop_keys_from_handshake(ss, &binding);
     let (msg3, _k) = init.write_message_3().unwrap();
     let finish = ExtendFinishBody { hs_msg3: msg3 }.encode().unwrap();
     write_cell(
@@ -642,7 +643,7 @@ where
     )
     .await
     .unwrap();
-    derive_hop_keys_from_handshake(&ss, &binding)
+    hop_keys
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -735,7 +736,7 @@ async fn three_bridge_circuit_data_round_trip() {
     let (ss0, b0) = initiator.circuit_hop_binding().unwrap();
     let mut circuit = Circuit::new();
     circuit
-        .extend(derive_hop_keys_from_handshake(&ss0, &b0))
+        .extend(derive_hop_keys_from_handshake(ss0, &b0))
         .unwrap();
 
     // hop-1 EXTEND to the MIDDLE (raw on the hop-0 session).
@@ -773,6 +774,7 @@ async fn three_bridge_circuit_data_round_trip() {
     let ext_msg2 = recv_relay_extended(&mut session, &mut circuit, circ_id).await;
     ext.read_message_2(&ext_msg2).unwrap();
     let (ss2, b2) = ext.circuit_hop_binding().unwrap();
+    let hop2_keys = derive_hop_keys_from_handshake(ss2, &b2);
     let (msg3, _k) = ext.write_message_3().unwrap();
     let finish = ExtendFinishBody { hs_msg3: msg3 }.encode().unwrap();
     send_relay_sub(
@@ -783,9 +785,7 @@ async fn three_bridge_circuit_data_round_trip() {
         finish,
     )
     .await;
-    circuit
-        .extend(derive_hop_keys_from_handshake(&ss2, &b2))
-        .unwrap();
+    circuit.extend(hop2_keys).unwrap();
     assert_eq!(circuit.hop_count(), 3, "3-hop circuit built");
 
     // -- BEGIN + DATA (onion-sealed across all THREE hops) ----------------

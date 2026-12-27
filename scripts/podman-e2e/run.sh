@@ -62,7 +62,7 @@ case "$TRANSPORT" in
   *) echo "unknown TRANSPORT=$TRANSPORT"; exit 1 ;;
 esac
 "$ROOT/target/release/mirage-keygen" --bridge-endpoint "$BRIDGE_IP:8443" $KEYGEN_FLAGS \
-  --write-bridge-config "$WORK/cfg/bridge.json" \
+  --force --write-bridge-config "$WORK/cfg/bridge.json" \
   --write-client-config "$WORK/cfg/client.json" >/dev/null || { echo "keygen failed"; exit 1; }
 if [ "$MUX_OFF" = 1 ]; then
   sed -i 's/^{/{\n  "mux_enabled": false,/' "$WORK/cfg/bridge.json"
@@ -181,7 +181,7 @@ podman run -d --name mirage-client --network "$NET" --ip "$CLIENT_IP" \
   mirage-client /client.json --management-bind 127.0.0.1:19443 >/dev/null
 
 say "5. Wait for readiness"
-for i in $(seq 1 20); do
+for _ in {1..20}; do
   podman exec mirage-bridge sh -c "ss -ltn 2>/dev/null | grep -q ':8443'" && break
   sleep 0.5
 done

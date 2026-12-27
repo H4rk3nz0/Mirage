@@ -1,12 +1,7 @@
-//! `mirage-setup` - interactive CLI wizard that generates ready-to-use
-//! `bridge.json` and `client.json` config files for a Mirage deployment.
-//!
-//! Replaces the manual "run keygen, read big JSON, extract fields" workflow
-//! with a guided Q&A session. Supports three setup modes:
-//!   1. New deployment  - generates bridge.json + client.json
-//!   2. Bridge only     - generates bridge.json (existing client already configured)
-//!   3. Client only     - generates client.json from an invite URL
+//! Interactive setup for a bridge, a client or both.
+//! Bridge-only setup writes a private invite. Client-only setup reads one.
 
+use mirage_common::cli::{valid_bind, valid_destination};
 use mirage_common::process_hardening::harden_process;
 use mirage_cover::CoverBudget;
 use mirage_crypto::ed25519_dalek::{Signer, SigningKey};
@@ -16,6 +11,10 @@ use mirage_discovery::token::sign_token_jittered;
 use mirage_discovery::wire::{transport_caps, Announcement, Endpoint, SIG_LEN};
 use serde_json::json;
 use std::io::{self, BufRead, Write};
+
+#[path = "shared/outputs.rs"]
+mod outputs;
+use outputs::{write_outputs, Output};
 
 // -- CSPRNG helpers ------------------------------------------------------------
 
@@ -40,18 +39,31 @@ fn flush() {
     std::io::stdout().flush().expect("stdout flush");
 }
 
-// -- Presentation: colour + banner ---------------------------------------------
-
-/// ANSI colour is used only to give the wizard a little identity (banner, step
-/// headers, ok/warn markers). It is suppressed when stdout is not a TTY (piped
-/// to a file, captured by another tool) or when NO_COLOR is set, so scripted
-/// runs and non-ANSI terminals stay clean.
 fn colour_on() -> bool {
     use std::io::IsTerminal;
-    std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
+    let stdout = io::stdout();
+    if !stdout.is_terminal()
+        || std::env::var_os("NO_COLOR").is_some()
+        || std::env::var_os("TERM").as_deref() == Some(std::ffi::OsStr::new("dumb"))
+    {
+        return false;
+    }
+
+    // A Windows console can be interactive yet print escape sequences literally.
+    #[cfg(windows)]
+    return winapi_util::console::mode(stdout).is_ok_and(console_supports_colour);
+    #[cfg(not(windows))]
+    true
 }
 
-/// Wrap `s` in an ANSI SGR sequence when colour is enabled, else return it bare.
+#[cfg(windows)]
+fn console_supports_colour(mode: u32) -> bool {
+    const ENABLE_PROCESSED_OUTPUT: u32 = 0x0001;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    let required = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    mode & required == required
+}
+
 fn paint(s: &str, code: &str) -> String {
     if colour_on() {
         format!("\x1b[{code}m{s}\x1b[0m")
@@ -60,8 +72,6 @@ fn paint(s: &str, code: &str) -> String {
     }
 }
 
-// The Mirage palette, as 256-colour ANSI codes: azure (primary), violet (echo),
-// teal (ok), amber (caution), slate (muted).
 const C_AZURE: &str = "38;5;75";
 const C_VIOLET: &str = "38;5;141";
 const C_CREST: &str = "38;5;111";
@@ -70,8 +80,6 @@ const C_AMBER: &str = "38;5;179";
 const C_SLATE: &str = "38;5;103";
 const C_TITLE: &str = "1;38;5;189";
 
-/// The Mirage identity banner: a peak on the horizon and its refracted mirage
-/// echo, matching the logo. ASCII-only so it renders on every terminal.
 fn banner() {
     println!();
     println!("      {}", paint("/\\", C_CREST));
@@ -100,16 +108,12 @@ fn banner() {
 fn prompt_str(question: &str, default: &str) -> String {
     let stdin = io::stdin();
     let mut line = String::new();
-    // Any input is valid (empty => default), so there is no re-prompt path:
-    // the body runs exactly once. (Contrast prompt_yn / prompt_u64, which
-    // genuinely loop on invalid input.)
     if default.is_empty() {
         print!("{question}: ");
     } else {
         print!("{question} [{default}]: ");
     }
     flush();
-    line.clear();
     match stdin.lock().read_line(&mut line) {
         Ok(0) => {
             println!("\nAborted.");
@@ -175,9 +179,17 @@ fn prompt_u64(question: &str, default: u64) -> u64 {
     }
 }
 
-/// Present a numbered menu and return the 1-based index the operator chose.
-/// `items` are `(label, blurb)` - the blurb explains *why* you'd pick it, which
-/// is the difference between a wizard people tolerate and one they trust.
+fn prompt_positive(question: &str, default: u64, max: u64) -> u64 {
+    loop {
+        let value = prompt_u64(question, default);
+        if (1..=max).contains(&value) {
+            return value;
+        }
+        println!("  Enter a number from 1 to {max}.");
+    }
+}
+
+/// Display one-based choices and return a zero-based index.
 fn prompt_choice(title: &str, items: &[(&str, &str)], default_ix: usize) -> usize {
     println!();
     println!("{title}");
@@ -218,48 +230,45 @@ fn warn_line(msg: &str) {
     println!("  {} {msg}", paint("!", C_AMBER));
 }
 
-/// Front-parity vetting (H2): actively probe the chosen Reality cover so a
-/// typo'd / offline / non-TLS-1.3 host is caught at provisioning instead of
-/// silently failing EVERY handshake at runtime. Advisory only - it runs on the
-/// operator's workstation (whose path to the cover may differ from the bridge
-/// host's), so a failure warns rather than aborts.
-fn vet_reality_cover(cover: &str) {
-    use std::net::ToSocketAddrs;
-    if cover.is_empty() {
-        return;
+/// Setup validates names offline. Only a deliberate diagnostic should contact
+/// another host or send a DNS query from the operator's workstation.
+fn prompt_hostname(question: &str) -> String {
+    loop {
+        let host = prompt_str(question, "");
+        if mirage_common::cli::valid_hostname(&host) {
+            return host;
+        }
+        warn_line("Enter a DNS hostname without a scheme, port or path.");
     }
-    let Some(addr) = (cover, 443u16)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut it| it.next())
-    else {
-        warn_line(&format!(
-            "could not resolve {cover}:443 - double-check the cover domain."
-        ));
-        return;
-    };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return; // no runtime available; skip the (optional) probe
-    };
-    let profile = rt.block_on(mirage_transport_reality::probe_cover_flight(
-        addr,
-        cover,
-        std::time::Duration::from_secs(8),
-    ));
-    if profile.flight_wire_len == mirage_transport_reality::DEFAULT_COVER_FLIGHT_WIRE_LEN {
-        warn_line(&format!(
-            "'{cover}' did not complete a TLS 1.3 handshake from this machine."
-        ));
-        warn_line("If the BRIDGE host can't reach it either, ALL Reality handshakes will fail -");
-        warn_line("verify the domain serves modern HTTPS and is reachable from the bridge.");
-    } else {
-        note(&format!(
-            "cover '{cover}' verified: live TLS 1.3 (~{} B server flight).",
-            profile.flight_wire_len
-        ));
+}
+
+fn prompt_optional_hostname(question: &str) -> Option<String> {
+    loop {
+        let host = prompt_str(question, "");
+        if host.is_empty() {
+            return None;
+        }
+        if mirage_common::cli::valid_hostname(&host) {
+            return Some(host);
+        }
+        warn_line("Enter a DNS hostname without a scheme, port or path, or leave blank to skip.");
+    }
+}
+
+// Match the checked Mbps-to-bps conversion in the client.
+fn prompt_hysteria2_rate() -> u64 {
+    prompt_positive("  Hysteria2 send rate (Mbps)", 100, u64::MAX / 1_000_000)
+}
+
+fn prompt_endpoint(question: &str, numeric_only: bool) -> String {
+    loop {
+        let endpoint = prompt_str(question, "");
+        if valid_destination(&endpoint)
+            && (!numeric_only || endpoint.parse::<std::net::SocketAddr>().is_ok())
+        {
+            return endpoint;
+        }
+        warn_line("Enter a reachable address with a nonzero port. Bracket IPv6 literals.");
     }
 }
 
@@ -269,8 +278,7 @@ fn ok_line(msg: &str) {
 
 // -- Deployment profiles ------------------------------------------------------
 
-/// A tuned starting point. Most operators should never have to answer thirty
-/// questions - they pick a profile that matches their situation and adjust.
+/// Presets determine which questions to ask.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Balanced,
@@ -294,22 +302,8 @@ enum Profile {
 /// the defence the tool is built around.
 fn ask_proteus(profile: Profile) -> ProteusChoice {
     println!();
-    note(
-        "Proteus makes the FLOW look real, not just the connection. It replays a real \n           recorded traffic envelope, so an idle tunnel and a busy one look alike to a \n           traffic-analysis classifier. Reality hides what the connection IS; Proteus hides \n           what it is DOING.",
-    );
-    note(
-        "It is not free, and the cost is 1:1. A record leaves on every schedule tick \n  \
-         whether or not the user has data - idle time is filled with padding, busy \n  \
-         time replaces that padding with their bytes. Identical on the wire either \n  \
-         way, which is the entire point: it is what makes idle and busy look alike.",
-    );
-    note(
-        "So cover does NOT ramp with demand, and an idle user costs exactly what a \n  \
-         busy one does. Ramping with demand IS the activity signal - measured at \n  \
-         0.699 separability against a 0.544 control when it was tried. The bill runs \n  \
-         only while a session is OPEN, so it is rate x session-hours, not rate x 24 \n  \
-         unless clients stay connected.",
-    );
+    note("Proteus schedules records while the session is open. Padding consumes bandwidth even when idle.");
+    note("Both peers need matching settings. Scheduling does not guarantee anonymity or a particular throughput.");
     let want = prompt_yn(
         "Enable Proteus (traffic-shape cover)?",
         matches!(profile, Profile::Stealth),
@@ -320,18 +314,8 @@ fn ask_proteus(profile: Profile) -> ProteusChoice {
             max_gb_day: None,
         };
     }
-    note(
-        "Per-session bandwidth limit. This is the ONE number that matters: cover runs \n  \
-         while a session is open, so the envelope's rate is also the ceiling on what \n  \
-         that session can move. 1:1 - a 5 Mbit/s limit gives the session 5 Mbit/s and \n  \
-         costs 54 GB per session-DAY, meaning 24h of connected time.",
-    );
-    note(
-        "It is NOT a concealment setting. A censor-vantage matrix measured every \n  \
-         budget equally undetectable, so a bigger number buys speed, not stealth. \n  \
-         Enter Mbit/s, or 'unlimited' to let the recorded captures run at whatever \n  \
-         rate they naturally have.",
-    );
+    note("The per-session budget is expressed as an average rate. At 5 Mbit/s the budget is 54 GB per connected day.");
+    note("Payload capacity depends on the schedule, overhead and network. Unlimited removes the configured budget.");
     loop {
         let raw = prompt_str(
             "  Per-session bandwidth limit (Mbit/s, or 'unlimited')",
@@ -346,7 +330,7 @@ fn ask_proteus(profile: Profile) -> ProteusChoice {
             };
         }
         match t.parse::<f64>() {
-            Ok(mbit) if mbit > 0.0 => {
+            Ok(mbit) if mbit > 0.0 && mirage_cover::gb_day_from_mbit(mbit).is_finite() => {
                 let gb = mirage_cover::gb_day_from_mbit(mbit);
                 println!(
                     "  -> {mbit} Mbit/s per session = {gb:.1} GB per session-day \
@@ -374,21 +358,37 @@ struct ProteusChoice {
     max_gb_day: Option<CoverBudget>,
 }
 
+/// An invite can require matching framing. It cannot authorize networking
+/// on the recipient's behalf. Obtain a separate answer for each machine.
+fn ask_proteus_profile(role: &str) -> Option<String> {
+    note("Automatic recording contacts external HTTPS sites directly at runtime.");
+    note("Those sites can see this machine's public IP. A local trace library disables automatic recording.");
+    if prompt_yn(&format!("Allow automatic recording on the {role}"), false) {
+        return None;
+    }
+    loop {
+        let path = prompt_str(&format!("  Local trace library path on the {role}"), "");
+        if !path.is_empty() {
+            return Some(path);
+        }
+        warn_line(
+            "Provide the path on the destination machine. It must contain traces before startup.",
+        );
+    }
+}
+
 fn ask_profile() -> Profile {
     let ix = prompt_choice(
         "How should this bridge be tuned?",
         &[
-            (
-                "Balanced",
-                "Reality + Hysteria2. The right answer for most operators.",
-            ),
+            ("Balanced", "Reality + Hysteria2."),
             (
                 "Max reach",
-                "Every carrier, incl. DNS + CDN fallbacks. Best odds on hostile networks.",
+                "Multiple carriers, including optional DNS and CDN endpoints.",
             ),
             (
                 "Stealth",
-                "Reality only, padding on, strict probe resistance. Lowest profile.",
+                "Reality only, with padding and a Proteus prompt.",
             ),
             (
                 "Behind a CDN",
@@ -416,108 +416,34 @@ fn preflight(bind: &str) {
     println!("Preflight:");
 
     // Port actually bindable on this host?
-    match std::net::TcpListener::bind(bind) {
+    let Ok(addr) = bind.parse::<std::net::SocketAddr>() else {
+        note("Hostnames are left unresolved during setup. Skipping the local port check.");
+        return;
+    };
+    match std::net::TcpListener::bind(addr) {
         Ok(l) => {
             drop(l);
-            ok_line(&format!("{bind} is free and bindable"));
+            ok_line("The local TCP port is available");
         }
         Err(e) => {
             let k = e.kind();
             if k == std::io::ErrorKind::AddrInUse {
-                warn_line(&format!(
-                    "{bind} is ALREADY IN USE - the bridge will fail to start until you free it"
-                ));
+                warn_line("The local TCP port is already in use.");
             } else if k == std::io::ErrorKind::PermissionDenied {
-                warn_line(&format!(
-                    "{bind}: permission denied. Ports below 1024 need root or \
-                     `setcap cap_net_bind_service+ep` on the binary."
-                ));
+                warn_line("Permission denied when checking the local TCP port.");
             } else {
-                warn_line(&format!(
-                    "{bind} is not bindable on THIS machine ({e}). That is fine if you are \
-                     generating a config for a different server."
-                ));
+                warn_line(&format!("Could not open the local TCP listener ({k:?})."));
             }
         }
     }
 
     // Privileged port reminder even when the bind succeeded (e.g. running as root).
-    if let Some(port) = bind.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
-        if port < 1024 {
-            note(
-                "Privileged port: run the bridge as root, or grant \
-                 `setcap cap_net_bind_service+ep /usr/local/bin/mirage-bridge`.",
-            );
-        }
-        if port == 443 {
-            note("Port 443 is the best choice for blending in with ordinary HTTPS.");
-        }
+    if (1..1024).contains(&addr.port()) {
+        note("A privileged port may need additional permissions on the server.");
     }
 }
 
-// -- Endpoint parsing (copied from mirage-keygen) -----------------------------
-
-fn parse_endpoint(s: &str) -> Endpoint {
-    let (host, port) = match s.rfind(':') {
-        Some(idx) => (&s[..idx], &s[idx + 1..]),
-        None => {
-            eprintln!("fatal: address must be host:port");
-            std::process::exit(1);
-        }
-    };
-    let port: u16 = match port.parse() {
-        Ok(p) => p,
-        Err(_) => {
-            eprintln!("fatal: invalid port");
-            std::process::exit(1);
-        }
-    };
-    if host.starts_with('[') && host.ends_with(']') {
-        let inner = &host[1..host.len() - 1];
-        let ip: std::net::Ipv6Addr = inner.parse().unwrap_or_else(|_| {
-            eprintln!("fatal: invalid IPv6");
-            std::process::exit(1);
-        });
-        return Endpoint::Ipv6 {
-            addr: ip.octets(),
-            port,
-        };
-    }
-    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        return Endpoint::Ipv4 {
-            addr: ip.octets(),
-            port,
-        };
-    }
-    Endpoint::Domain {
-        domain: host.to_string(),
-        port,
-    }
-}
-
-/// Validate that `s` looks like `host:port` with a valid u16 port.
-fn validate_bind(s: &str) -> bool {
-    match s.rfind(':') {
-        None => false,
-        Some(idx) => s[idx + 1..].parse::<u16>().is_ok(),
-    }
-}
-
-/// True if `host:port`'s host is the unspecified/wildcard address (0.0.0.0 or
-/// ::). Valid as a *bind* address, never as a *dial* target in an invite.
-fn is_wildcard_host(addr: &str) -> bool {
-    let host = match addr.rfind(':') {
-        Some(i) => &addr[..i],
-        None => addr,
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip.is_unspecified(),
-        Err(_) => false, // a domain name is a fine dial target
-    }
-}
-
-// -- Bridge key generation -----------------------------------------------------
+// -- Key generation ------------------------------------------------------------
 
 struct BridgeKeys {
     op_sk: SigningKey,
@@ -575,6 +501,7 @@ fn generate_bridge_keys(enable_ss2022: bool) -> BridgeKeys {
 
 // -- Bridge transport questions ------------------------------------------------
 
+#[derive(Default)]
 struct TransportChoices {
     reality: bool,
     reality_cover: String,
@@ -629,8 +556,10 @@ fn ask_bridge_transports(profile: Profile) -> TransportChoices {
     let mut want_meek = matches!(profile, Profile::MaxReach | Profile::BehindCdn);
     let mut want_doh = profile == Profile::MaxReach;
     let mut want_dnstt = profile == Profile::MaxReach;
-    let mut pad_enabled = profile == Profile::Stealth;
-    let mut stream_mux = profile != Profile::Stealth;
+    // Preserve both daemons' effective defaults. Explicit custom choices,
+    // including "no", must be written on both sides.
+    let mut pad_enabled = true;
+    let mut stream_mux = true;
 
     if custom {
         println!();
@@ -661,23 +590,20 @@ fn ask_bridge_transports(profile: Profile) -> TransportChoices {
     // Deployment-specific values the profile cannot guess.
     let reality_cover = if reality {
         println!();
-        note("Unauthenticated probes get a real TLS session with this host, so a");
-        note("scanner sees an ordinary site instead of a bridge. Use a real HTTPS site.");
-        let cover = prompt_str("  Reality cover domain", "www.microsoft.com");
-        vet_reality_cover(&cover);
-        cover
+        note("Supply the hostname approved for this deployment. Setup does not contact it.");
+        prompt_hostname("  Reality cover domain")
     } else {
         String::new()
     };
 
     let hysteria2_mbps = if hysteria2 && custom {
-        prompt_u64("  Hysteria2 send rate (Mbps)", 100)
+        prompt_hysteria2_rate()
     } else {
         100
     };
 
     let masque_hostname = if masque {
-        prompt_str("  HTTP/3 hostname to present", "www.cloudflare.com")
+        prompt_hostname("  HTTP/3 hostname for this deployment")
     } else {
         String::new()
     };
@@ -686,23 +612,13 @@ fn ask_bridge_transports(profile: Profile) -> TransportChoices {
         println!();
         note("meek fronts through a CDN: clients connect to the CDN's domain, which");
         note("forwards to your bridge. Blocking it means blocking the whole CDN.");
-        let d = prompt_str("  CDN front domain", "ajax.aspnetcdn.com");
-        if d.is_empty() {
-            None
-        } else {
-            Some(d)
-        }
+        prompt_optional_hostname("  Operator-provided CDN domain (blank to skip)")
     } else {
         None
     };
 
     let doh_front_domain = if want_doh {
-        let d = prompt_str("  DoH front domain", "cloudflare-dns.com");
-        if d.is_empty() {
-            None
-        } else {
-            Some(d)
-        }
+        prompt_optional_hostname("  Operator-provided DoH domain (blank to skip)")
     } else {
         None
     };
@@ -711,23 +627,15 @@ fn ask_bridge_transports(profile: Profile) -> TransportChoices {
         println!();
         note("dnstt needs a domain you control, with an NS record delegating a");
         note("subdomain to this bridge's IP. Leave blank to skip.");
-        let d = prompt_str("  Delegated DNS zone (e.g. t.example.com)", "");
-        if d.is_empty() {
-            None
-        } else {
-            Some(d)
-        }
+        prompt_optional_hostname("  Delegated DNS zone (e.g. t.example.com)")
     } else {
         None
     };
 
     let (webrtc_signaling_host, webrtc_ice_servers) = if webrtc {
-        let host = prompt_str(
-            "  WebRTC signaling host (HTTPS broker clients reach)",
-            "signal.example.com",
-        );
+        let host = prompt_hostname("  WebRTC signaling host");
         let ice = prompt_str(
-            "  STUN/TURN servers (blank = built-in; comma-separated)",
+            "  STUN/TURN servers (comma-separated, blank for host candidates only)",
             "",
         );
         let ice_servers: Vec<String> = ice
@@ -740,34 +648,23 @@ fn ask_bridge_transports(profile: Profile) -> TransportChoices {
         (String::new(), Vec::new())
     };
 
-    // Active-probe resistance.
     println!();
-    note("Unrecognised connections can be forwarded to a decoy host, so a scanner");
-    note("that probes this port sees a normal server rather than a silent one.");
-    let shadow_target = if prompt_yn("Forward unrecognised connections to a decoy", true) {
-        Some(prompt_str(
-            "  Decoy host:port (a real HTTPS server)",
-            "1.1.1.1:443",
-        ))
-    } else {
-        warn_line("Without a decoy, a scanner can tell this port is 'something unusual'.");
-        None
-    };
+    note("A separate forwarding destination receives unrecognized connections.");
+    note("When omitted, the bridge can still use the configured Reality endpoint.");
+    let shadow_target = prompt_yn("Configure a separate forwarding destination", false)
+        .then(|| prompt_endpoint("  Authorized destination (host:port)", false));
 
     // Traffic-shape concealment.
     if custom {
         println!();
-        note("Padding + jitter hide packet-size and timing patterns from ML flow");
-        note("classifiers. Costs bandwidth. The client MUST use the same setting.");
+        note("Padding and jitter change record sizes and timing and cost bandwidth.");
+        note("Both peers must agree on padding. It offers no guarantee against identification.");
         pad_enabled = prompt_yn("Enable frame padding + timing jitter", pad_enabled);
-    } else if pad_enabled {
+    } else {
         note("Padding enabled by profile (clients must set pad_enabled too).");
     }
     let (pad_cbr, pad_cbr_frame_bytes, pad_cbr_interval_ms) = if pad_enabled && custom {
-        if prompt_yn(
-            "  Constant-bitrate mode? (perfect concealment, high cost)",
-            false,
-        ) {
+        if prompt_yn("  Constant-bitrate mode? (high bandwidth cost)", false) {
             let frame = prompt_u64("  CBR frame size (bytes)", 1024) as usize;
             let interval = prompt_u64("  CBR interval (ms)", 10);
             (true, frame, interval)
@@ -836,9 +733,6 @@ fn active_transport_names(t: &TransportChoices) -> Vec<&'static str> {
     }
     if t.webrtc {
         active.push("webrtc");
-    }
-    if active.is_empty() {
-        active.push("raw");
     }
     active
 }
@@ -938,26 +832,25 @@ fn build_bridge_config(
         );
     }
 
-    if transports.stream_mux {
-        m.insert("stream_mux_enabled".to_string(), json!(true));
-    }
+    m.insert(
+        "stream_mux_enabled".to_string(),
+        json!(transports.stream_mux),
+    );
 
     if let Some(ref tgt) = transports.shadow_target {
         m.insert("shadow_target".to_string(), json!(tgt));
     }
 
-    if transports.pad_enabled {
-        m.insert("pad_enabled".to_string(), json!(true));
-        if transports.pad_cbr {
-            m.insert(
-                "pad_cbr_frame_bytes".to_string(),
-                json!(transports.pad_cbr_frame_bytes),
-            );
-            m.insert(
-                "pad_cbr_interval_ms".to_string(),
-                json!(transports.pad_cbr_interval_ms),
-            );
-        }
+    m.insert("pad_enabled".to_string(), json!(transports.pad_enabled));
+    if transports.pad_enabled && transports.pad_cbr {
+        m.insert(
+            "pad_cbr_frame_bytes".to_string(),
+            json!(transports.pad_cbr_frame_bytes),
+        );
+        m.insert(
+            "pad_cbr_interval_ms".to_string(),
+            json!(transports.pad_cbr_interval_ms),
+        );
     }
 
     cfg
@@ -971,12 +864,49 @@ struct InviteParams {
     invite_ttl_hours: u64,
 }
 
+fn announcement_caps(
+    t: &TransportChoices,
+    proteus: bool,
+    relay: bool,
+) -> Result<u32, &'static str> {
+    use transport_caps::*;
+    let mut caps = 0;
+    for (enabled, bit) in [
+        (t.reality, REALITY_V2),
+        (t.hysteria2, HYSTERIA2),
+        (t.masque, QUIC_MASQUE),
+        (t.ss2022, SHADOWSOCKS_2022),
+        (t.ws, WS_TUNNEL),
+        (t.meek_front_domain.is_some(), MEEK),
+        (t.doh_front_domain.is_some(), DOH_TUNNEL),
+        (t.webrtc, WEBRTC),
+        (t.vless, VLESS),
+        (proteus, PROTEUS_REQUIRED),
+        (relay, CIRCUIT_RELAY),
+    ] {
+        if enabled {
+            caps |= bit;
+        }
+    }
+    if caps & MASK_CARRIERS == 0 {
+        return Err("An invite needs at least one carrier with an assigned capability bit. DNS tunnel alone has no bit in this wire version.");
+    }
+    if t.vless
+        && (t.ws
+            || t.meek_front_domain.is_some()
+            || t.doh_front_domain.is_some()
+            || t.dnstt_domain.is_some())
+    {
+        return Err("This combination could disclose the VLESS credential. The wizard does not configure an encrypted outer connection for every selected carrier.");
+    }
+    Ok(caps)
+}
+
 fn mint_invite(
     keys: &BridgeKeys,
-    endpoint_str: &str,
-    transports: &TransportChoices,
+    endpoint: Endpoint,
     params: &InviteParams,
-    proteus: bool,
+    t_caps: u32,
 ) -> String {
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -985,39 +915,6 @@ fn mint_invite(
 
     let token_expires_at = now_unix + params.token_ttl_hours * 3600;
     let invite_expires_at = now_unix + params.invite_ttl_hours * 3600;
-
-    let endpoint = parse_endpoint(endpoint_str);
-
-    let mut t_caps = 0u32;
-    if transports.reality {
-        t_caps |= transport_caps::REALITY_V2;
-    }
-    if transports.hysteria2 {
-        t_caps |= transport_caps::HYSTERIA2;
-    }
-    if transports.ss2022 {
-        t_caps |= transport_caps::SHADOWSOCKS_2022;
-    }
-    if transports.ws {
-        t_caps |= transport_caps::WS_TUNNEL;
-    }
-    if transports.meek_front_domain.is_some() {
-        t_caps |= transport_caps::MEEK;
-    }
-    if transports.webrtc {
-        t_caps |= transport_caps::WEBRTC;
-    }
-    // Fallback: at least one cap bit should be set
-    if t_caps == 0 {
-        t_caps = transport_caps::REALITY_V2;
-    }
-    if proteus {
-        // A precondition, not a transport. Pacing adds framing and the session
-        // handshake runs INSIDE it, so a client that cannot pace gets zero bytes
-        // rather than an unpaced tunnel - it must be told at dial time, not left
-        // to debug a bridge that looks unreachable.
-        t_caps |= transport_caps::PROTEUS_REQUIRED;
-    }
 
     let mut announcement = Announcement {
         issued_at: now_unix,
@@ -1170,18 +1067,16 @@ fn build_client_config(
         }
     }
 
-    if pad_enabled {
-        m.insert("pad_enabled".to_string(), json!(true));
-        if pad_cbr {
-            m.insert(
-                "pad_cbr_frame_bytes".to_string(),
-                json!(pad_cbr_frame_bytes),
-            );
-            m.insert(
-                "pad_cbr_interval_ms".to_string(),
-                json!(pad_cbr_interval_ms),
-            );
-        }
+    m.insert("pad_enabled".to_string(), json!(pad_enabled));
+    if pad_enabled && pad_cbr {
+        m.insert(
+            "pad_cbr_frame_bytes".to_string(),
+            json!(pad_cbr_frame_bytes),
+        );
+        m.insert(
+            "pad_cbr_interval_ms".to_string(),
+            json!(pad_cbr_interval_ms),
+        );
     }
 
     if !nostr_relays.is_empty() {
@@ -1207,145 +1102,72 @@ fn build_client_config(
 
 // -- Post-write summary printer ------------------------------------------------
 
-// Internal single-call helper: parameters mirror the CLI flags / computed paths
-// printed in the setup summary; a params struct would not reduce the arity.
-#[allow(clippy::too_many_arguments)]
 fn print_summary(
-    bind: &str,
-    public_addr: &str,
     transports: &[&str],
-    bridge_pk_hex: &str,
-    bridge_path: Option<&str>,
+    bridge_path: &str,
     client_path: Option<&str>,
-    invite_url: &str,
-    n_tokens: usize,
-    token_ttl_hours: u64,
-    invite_ttl_hours: u64,
-    publish_relay_urls: &[String],
-    dht_enabled: bool,
+    invite_path: Option<&str>,
+    params: &InviteParams,
 ) {
     let sep = "-".repeat(57);
     println!();
     println!("{}", paint(&sep, C_SLATE));
     println!("  {}", paint("Mirage deployment configured.", "1;38;5;43"));
     println!();
-    println!("  Bridge:     {bind}  (public: {public_addr})");
-    let t_list = transports.join(", ");
-    println!("  Transports: {t_list}");
-    let pk_short = &bridge_pk_hex[..16.min(bridge_pk_hex.len())];
-    println!("  Bridge PK:  {pk_short}...   (first 16 hex chars - audit at startup)");
-    println!();
-    println!("  Files written:");
-    if let Some(bp) = bridge_path {
-        println!("    {bp:<14}->  copy to server, run: mirage-bridge {bp}");
-    }
+    println!("  Transports: {}", transports.join(", "));
+    println!("  Bridge configuration: {bridge_path}");
     if let Some(cp) = client_path {
-        println!("    {cp:<14}->  distribute to users, run: mirage-client {cp}");
+        println!("  The private invite is stored in {cp}.");
     }
-    println!();
-    println!("  Invite URL (share with clients instead of client.json):");
-    println!("  {invite_url}");
-    println!();
+    if let Some(path) = invite_path {
+        println!("  Private invite file: {path}");
+    }
     println!(
-        "  Tokens: {n_tokens} x {token_ttl_hours} h validity (invite valid {invite_ttl_hours} h from now)"
+        "  Tokens: {} x {} h validity (invite valid {} h from now)",
+        params.bootstrap_tokens, params.token_ttl_hours, params.invite_ttl_hours
     );
-    if !publish_relay_urls.is_empty() || dht_enabled {
-        println!();
-        println!("  Auto-announcement (run on your operator workstation, not the bridge):");
-        let relay_flags: String = publish_relay_urls
-            .iter()
-            .map(|u| format!(" \\\n      --relay {u}"))
-            .collect();
-        let dht_flag = if dht_enabled { " \\\n      --dht" } else { "" };
-        println!("    mirage-publish --from keygen.json{relay_flags}{dht_flag}");
-        if dht_enabled && publish_relay_urls.is_empty() {
-            println!(
-                "    (--dht announces on the mainline DHT; add --relay wss://<url> for Nostr too.)"
-            );
-        }
-        println!("    Announcements expire every epoch (1 h) - install the timer written");
-        println!("    above so this repeats, or a one-off publish goes stale within the hour.");
-    } else {
-        println!();
-        println!("  Announcement publishing (pick at least one channel):");
-        println!(
-            "    mirage-publish --from keygen.json --dht            # BitTorrent mainline DHT"
-        );
-        println!(
-            "    mirage-publish --from keygen.json --relay wss://<relay> [--relay ...]  # Nostr"
-        );
-        println!("    Announcements expire every epoch (1 h), so publishing must repeat:");
-        println!("    re-run setup with a channel enabled to get a systemd timer, or add");
-        println!("    --daemon to keep one process republishing on every boundary.");
-    }
+    println!();
+    println!("  Publishing requires a matching keygen.json. This wizard does not write it.");
+    println!("  Running mirage-keygen separately creates a different identity.");
 
-    // A crisp, ordered checklist so the operator knows exactly what to do next.
     println!();
     println!("  {}", paint("Next steps:", C_TITLE));
-    let mut step = 1u8;
-    if let Some(bp) = bridge_path {
-        println!(
-            "  {}. Copy {bp} to your server and start it:  {}",
-            step,
-            paint(&format!("mirage-bridge {bp}"), C_AZURE)
-        );
-        step += 1;
-    }
-    if !publish_relay_urls.is_empty() || dht_enabled {
-        println!(
-            "  {step}. Install the {} timer on whichever host holds keygen.json,",
-            paint("mirage-publish", C_AZURE)
-        );
-        println!("     so announcements keep rotating every epoch.");
+    println!("  1. Keep {bridge_path} private. Copy it to your server.");
+    println!("     Check it offline with mirage-bridge {bridge_path} --check-config.");
+    if let Some(cp) = client_path {
+        println!("  2. Check the client file with mirage-client {cp} --check-config.");
+        println!("     Send it privately to its intended user.");
     } else {
-        println!(
-            "  {step}. Publish an announcement ({} above) so clients can find the bridge.",
-            paint("mirage-publish", C_AZURE)
-        );
+        println!("  2. Send the invite file and matching client settings privately.");
     }
-    step += 1;
-    println!(
-        "  {step}. Share the invite with users: run {}, or paste it into the GUI.",
-        paint("mirage-client <invite>", C_AZURE)
-    );
-
     println!("{}", paint(&sep, C_SLATE));
 }
 
-// -- Write helper --------------------------------------------------------------
+// -- Output planning -----------------------------------------------------------
 
-/// Write a config file.
-///
-/// These files carry PRIVATE KEY MATERIAL (`bridge_ed25519_sk_hex`,
-/// `bridge_x25519_sk_hex`, PSKs) or a bearer invite, so:
-///   * an existing file is never silently clobbered - losing a bridge's identity
-///     key silently would invalidate every invite already handed out;
-///   * the file is created 0600 on Unix, so it is not world-readable on a shared
-///     host the moment it lands.
-fn write_json(path: &str, value: &serde_json::Value) {
-    if std::path::Path::new(path).exists() {
+fn save_outputs(outputs: &[Output]) {
+    let result = write_outputs(outputs, |path| {
         println!();
-        warn_line(&format!("{path} already exists."));
-        note("Overwriting a bridge config REPLACES its identity key, which");
-        note("invalidates every invite you have already distributed.");
-        if !prompt_yn(&format!("  Overwrite {path}?"), false) {
-            println!("  Left {path} untouched. Aborting so nothing is half-written.");
-            std::process::exit(1);
-        }
-    }
-
-    // Config files embed private keys / a bearer invite - write 0600 atomically
-    // (no world-readable window, no symlink redirect). See secure_file.
-    if let Err(e) = mirage_common::secure_file::write_secret_json(path, value) {
-        eprintln!("error: could not write {path}: {e}");
+        warn_line(&format!("{} already exists.", path.display()));
+        note("Replacing a bridge config invalidates its existing invites.");
+        prompt_yn(&format!("  Overwrite {}?", path.display()), false)
+    });
+    if let Err(e) = result {
+        eprintln!("error: {e}");
         std::process::exit(1);
     }
 }
 
-/// Emit a ready-to-install systemd unit, so "deploy" is a copy and two commands
-/// rather than a research project. Hardening directives are included because a
-/// bridge is an internet-facing daemon holding long-term keys.
-fn write_systemd_unit(path: &str, bridge_cfg_path: &str, bind: &str) {
+/// The operator can choose local filenames. Installed names stay fixed so
+/// neither systemd nor the shell interprets the wizard's paths as directives.
+fn install_command(source: &str, destination: &str, mode: u32) -> String {
+    let quoted = source.replace('\'', "'\\''");
+    format!("  sudo install -Dm{mode:o} -- '{quoted}' {destination}")
+}
+
+/// PID 1 reads the root-owned files on each start and supplies read-only
+/// copies to the dynamic service user. Only the bridge gets the bridge config.
+fn systemd_unit(bind: &str) -> String {
     let privileged = bind
         .rsplit(':')
         .next()
@@ -1356,7 +1178,7 @@ fn write_systemd_unit(path: &str, bridge_cfg_path: &str, bind: &str) {
     } else {
         "CapabilityBoundingSet="
     };
-    let unit = format!(
+    format!(
         "[Unit]\n\
          Description=Mirage bridge\n\
          After=network-online.target\n\
@@ -1364,7 +1186,9 @@ fn write_systemd_unit(path: &str, bridge_cfg_path: &str, bind: &str) {
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart=/usr/local/bin/mirage-bridge /etc/mirage/{cfg}\n\
+         # Requires systemd 251+ for the %d credentials directory.\n\
+         LoadCredential=bridge.json:/etc/mirage/bridge.json\n\
+         ExecStart=/usr/local/bin/mirage-bridge %d/bridge.json\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          DynamicUser=yes\n\
@@ -1387,36 +1211,8 @@ fn write_systemd_unit(path: &str, bridge_cfg_path: &str, bind: &str) {
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",
-        cfg = bridge_cfg_path,
         caps = caps,
-    );
-    if let Err(e) = std::fs::write(path, unit) {
-        warn_line(&format!("could not write {path}: {e}"));
-    }
-}
-
-/// Write a secret with 0600 from the moment it exists.
-///
-/// `fs::write` then `set_permissions` leaves a window where the file is
-/// world-readable at the process umask, which is exactly long enough for a local
-/// attacker watching the directory. `OpenOptions::mode` applies the bits at
-/// create time instead.
-fn write_secret_file(path: &str, contents: &str) {
-    use std::io::Write as _;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    match opts.open(path) {
-        Ok(mut f) => {
-            if let Err(e) = writeln!(f, "{contents}") {
-                warn_line(&format!("could not write {path}: {e}"));
-            }
-        }
-        Err(e) => warn_line(&format!("could not create {path}: {e}")),
-    }
+    )
 }
 
 /// What `mirage-publish` needs to push TXT records with RFC 2136.
@@ -1425,8 +1221,6 @@ struct DnsUpdateCfg {
     zone: String,
     key_name: String,
     secret_b64: String,
-    /// Where the unit will read the secret from at run time.
-    secret_path: String,
 }
 
 /// Emit the epoch-rotated publishing timer, so announcements keep themselves
@@ -1438,29 +1232,27 @@ struct DnsUpdateCfg {
 /// future announcements and redirect every client that discovers this bridge,
 /// which is why the bridge daemon does not hold it and why this is a separate
 /// unit an operator can place on a different host.
-fn write_publish_units(
-    service_path: &str,
-    timer_path: &str,
-    keygen_path: &str,
+fn publish_units(
     relay_urls: &[String],
     dht_enabled: bool,
     dns: Option<&DnsUpdateCfg>,
-) {
+) -> (String, &'static str) {
     let relay_flags: String = relay_urls.iter().map(|u| format!(" --relay {u}")).collect();
     let dht_flag = if dht_enabled { " --dht" } else { "" };
-    // The TSIG secret ends up inside the unit file, so the unit is as sensitive
-    // as the key. Less so than keygen.json - a stolen TSIG key cannot forge an
-    // announcement, only delete one - but it still wants 0600.
     // The secret goes in a 0600 file, NOT in ExecStart. A unit under
     // /etc/systemd/system is world-readable, and `--tsig-secret` would also put
     // the key in argv, where /proc/<pid>/cmdline exposes it (mode 444) to every
     // local user for the life of the process - hourly, under this timer.
-    let dns_flags = dns.map_or_else(String::new, |d| {
-        format!(
-            " --dns-server {} --dns-zone {} --tsig-name {} --tsig-secret-file {}",
-            d.server, d.zone, d.key_name, d.secret_path
-        )
-    });
+    let (tsig_credential, dns_flags) = match dns {
+        Some(d) => (
+            "LoadCredential=tsig.key:/etc/mirage/tsig.key\n",
+            format!(
+                " --dns-server {} --dns-zone {} --tsig-name {} --tsig-secret-file %d/tsig.key",
+                d.server, d.zone, d.key_name
+            ),
+        ),
+        None => ("", String::new()),
+    };
     let service = format!(
         "[Unit]\n\
          Description=Publish Mirage bridge announcement for the current epoch\n\
@@ -1469,9 +1261,12 @@ fn write_publish_units(
          \n\
          [Service]\n\
          Type=oneshot\n\
+         # Requires systemd 251+ and a matching keygen.json supplied separately.\n\
+         LoadCredential=keygen.json:/etc/mirage/keygen.json\n\
+         {tsig_credential}\
          # --epochs defaults to 0,1 (current + next), so a late or skipped run\n\
          # still leaves a valid announcement covering the following hour.\n\
-         ExecStart=/usr/local/bin/mirage-publish --from /etc/mirage/{keygen}{dht}{relays}{dns}\n\
+         ExecStart=/usr/local/bin/mirage-publish --from %d/keygen.json{dht}{relays}{dns}\n\
          DynamicUser=yes\n\
          NoNewPrivileges=yes\n\
          PrivateTmp=yes\n\
@@ -1489,7 +1284,6 @@ fn write_publish_units(
          SystemCallArchitectures=native\n\
          SystemCallFilter=@system-service\n\
          CapabilityBoundingSet=\n",
-        keygen = keygen_path,
         dht = dht_flag,
         relays = relay_flags,
         dns = dns_flags,
@@ -1515,24 +1309,18 @@ fn write_publish_units(
         "[Install]\n",
         "WantedBy=timers.target\n",
     );
-    if let Err(e) = std::fs::write(service_path, service) {
-        warn_line(&format!("could not write {service_path}: {e}"));
-        return;
-    }
-    if let Err(e) = std::fs::write(timer_path, timer) {
-        warn_line(&format!("could not write {timer_path}: {e}"));
-    }
+    (service, timer)
 }
 
 fn setup_bridge_and_client(generate_client: bool) {
-    let total_steps: u8 = if generate_client { 7 } else { 6 };
+    let total_steps = 4;
 
     section(1, total_steps, "Where the bridge listens");
     note("The bind address is what the bridge opens locally. 0.0.0.0 means");
     note("'every interface', which is usually what you want on a server.");
     let bind = loop {
         let v = prompt_str("Bridge bind address (all interfaces)", "0.0.0.0:443");
-        if validate_bind(&v) {
+        if valid_bind(&v) {
             break v;
         }
         println!("  Invalid - try again.");
@@ -1544,39 +1332,55 @@ fn setup_bridge_and_client(generate_client: bool) {
     // The wildcard is a bind-only placeholder no client can connect to: hysteria2
     // refuses it ("invalid remote address"), and reality only limps through by the
     // OS routing 0.0.0.0 -> localhost on the same machine. Re-prompt until valid.
-    let public_addr = loop {
+    let endpoint = loop {
         let public_raw = prompt_str("Public address clients will connect to", "same as bind");
         let candidate = if public_raw == "same as bind" || public_raw.is_empty() {
             bind.clone()
         } else {
             public_raw
         };
-        if is_wildcard_host(&candidate) {
-            println!(
-                "  '{candidate}' is a wildcard/unspecified address - clients cannot dial it.\n  \
-                 Enter the bridge's real reachable address: its LAN/public IP, or\n  \
-                 127.0.0.1 for same-machine testing."
-            );
-            continue;
+        if let Ok(endpoint) = Endpoint::parse_destination(&candidate) {
+            break endpoint;
         }
-        break candidate;
+        println!("  Enter a reachable hostname or IP address with a nonzero port. Wildcards are for listeners only.");
     };
 
-    section(2, total_steps, "How it blends in");
+    section(2, total_steps, "Transport settings");
     let profile = ask_profile();
     let transports = ask_bridge_transports(profile);
 
+    if (transports.masque || transports.hysteria2) && bind.parse::<std::net::SocketAddr>().is_err()
+    {
+        eprintln!(
+            "HTTP/3 and Hysteria2 require a numeric bridge bind address. Nothing was written."
+        );
+        std::process::exit(1);
+    }
+    section(3, total_steps, "Session bandwidth");
     let proteus = ask_proteus(profile);
+    let bridge_profile = proteus
+        .enabled
+        .then(|| ask_proteus_profile("bridge"))
+        .flatten();
+    let client_profile = (proteus.enabled && generate_client)
+        .then(|| ask_proteus_profile("client"))
+        .flatten();
 
     section(4, total_steps, "Capacity and invite lifetime");
-    let max_sessions = prompt_u64("Max concurrent sessions", 4096);
-    let n_tokens_raw = prompt_u64(
+    let max_sessions = prompt_positive(
+        "Max concurrent sessions",
+        4096,
+        tokio::sync::Semaphore::MAX_PERMITS as u64,
+    );
+    let n_tokens = prompt_positive(
         "Bootstrap tokens (client uses one per session until invite expires)",
         16,
-    );
-    let n_tokens = (n_tokens_raw as usize).min(MAX_BOOTSTRAP_TOKENS);
-    let token_ttl_hours = prompt_u64("Token validity in hours", 24);
-    let invite_ttl_hours = prompt_u64("Invite validity in hours", 168);
+        MAX_BOOTSTRAP_TOKENS as u64,
+    ) as usize;
+    // Leave room for conversion to seconds, the current epoch and expiry jitter.
+    let max_hours = u64::MAX / 7200;
+    let token_ttl_hours = prompt_positive("Token validity in hours", 24, max_hours);
+    let invite_ttl_hours = prompt_positive("Invite validity in hours", 168, max_hours);
 
     // 4b. Announcement relay URLs - used only in the setup summary to
     //     generate the `mirage-publish --daemon` command for operators.
@@ -1588,10 +1392,7 @@ fn setup_bridge_and_client(generate_client: bool) {
         false,
     );
     let publish_relay_urls: Vec<String> = if publish_nostr {
-        let raw = prompt_str(
-            "  Nostr relay WebSocket URLs (comma-separated)",
-            "wss://relay.damus.io,wss://nos.lol",
-        );
+        let raw = prompt_str("  Nostr relay WebSocket URLs (comma-separated)", "");
         raw.split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -1604,10 +1405,10 @@ fn setup_bridge_and_client(generate_client: bool) {
     // block. Announcements are stored across the global BitTorrent DHT under the
     // per-epoch info-hash and fetched by clients with the operator pubkey. When
     // enabled, the client fetches from the DHT and the printed mirage-publish
-    // command gets `--dht`. Recommended default.
+    // command gets `--dht`. Public discovery requires an explicit choice.
     let dht_enabled = prompt_yn(
-        "Announce on + discover via the mainline DHT (BEP-44, no relay list to block)",
-        true,
+        "Use the public mainline DHT for publishing and discovery",
+        false,
     );
 
     // 5. Output paths
@@ -1619,13 +1420,32 @@ fn setup_bridge_and_client(generate_client: bool) {
         None
     };
 
+    let invite_path = (!generate_client).then(|| {
+        note("The invite grants access. Keep the file private.");
+        prompt_str("Write the private invite to", "invite.txt")
+    });
+
     // Multi-hop: does this bridge also relay circuits for other bridges? A relay
     // forwards an onion-wrapped cell to the next hop without being able to read
     // it, so no single bridge sees both who the user is and where they are going.
     println!();
     note("A relay-enabled bridge can act as a middle hop in a 3-hop circuit,");
-    note("so no single bridge sees both the user and their destination.");
+    note("which requires the operator to configure and authorize its peers.");
     let relay_enabled = prompt_yn("Allow this bridge to relay circuits for others", false);
+
+    let caps = announcement_caps(&transports, proteus.enabled, relay_enabled).unwrap_or_else(|e| {
+        eprintln!("error: {e} Nothing was written.");
+        std::process::exit(1)
+    });
+    if generate_client
+        && caps & transport_caps::MASK_CARRIERS == transport_caps::SHADOWSOCKS_2022
+        && transports.dnstt_domain.is_none()
+    {
+        eprintln!(
+            "error: the client refuses SS-2022 as its only carrier by default. Nothing written."
+        );
+        std::process::exit(1);
+    }
 
     // Generate key material
     let keys = generate_bridge_keys(transports.ss2022);
@@ -1636,13 +1456,7 @@ fn setup_bridge_and_client(generate_client: bool) {
         token_ttl_hours,
         invite_ttl_hours,
     };
-    let invite_url = mint_invite(
-        &keys,
-        &public_addr,
-        &transports,
-        &invite_params,
-        proteus.enabled,
-    );
+    let invite_url = mint_invite(&keys, endpoint, &invite_params, caps);
 
     // Build bridge config
     let mut bridge_cfg = build_bridge_config(&bind, &keys, &transports, max_sessions);
@@ -1651,6 +1465,9 @@ fn setup_bridge_and_client(generate_client: bool) {
             .as_object_mut()
             .expect("bridge config is an object");
         m.insert("proteus".to_string(), json!(true));
+        if let Some(path) = &bridge_profile {
+            m.insert("proteus_profile".into(), json!(path));
+        }
         if let Some(b) = proteus.max_gb_day.as_ref() {
             m.insert(
                 "proteus_max_gb_day".to_string(),
@@ -1665,49 +1482,11 @@ fn setup_bridge_and_client(generate_client: bool) {
             .insert("circuit_relay_enabled".to_string(), json!(true));
     }
 
-    // Review before anything touches the disk.
-    println!();
-    println!("{RULE}");
-    println!("  Review");
-    println!("{RULE}");
-    println!("  Listening on   {bind}");
-    println!("  Clients dial   {public_addr}");
-    println!(
-        "  Carriers       {}",
-        active_transport_names(&transports).join(", ")
-    );
-    println!(
-        "  Probe decoy    {}",
-        transports
-            .shadow_target
-            .as_deref()
-            .unwrap_or("none (scanner can tell this port is unusual)")
-    );
-    println!(
-        "  Padding        {}",
-        if transports.pad_enabled { "on" } else { "off" }
-    );
-    println!(
-        "  Relays circuits {}",
-        if relay_enabled { "yes" } else { "no" }
-    );
-    println!(
-        "  Writing        {bridge_path}{}",
-        match client_path {
-            Some(ref c) => format!(", {c}"),
-            None => String::new(),
-        }
-    );
-    println!();
-    if !prompt_yn("Write these files?", true) {
-        println!("Nothing written. Re-run mirage-setup to start over.");
-        std::process::exit(0);
+    let mut outputs = Vec::new();
+    if let Some(path) = &invite_path {
+        outputs.push(Output::new(path, format!("{invite_url}\n")));
     }
-
-    write_json(&bridge_path, &bridge_cfg);
-
-    // Build and write client config (setup type 1 only)
-    let client_path_written = if let Some(ref cp) = client_path {
+    if let Some(cp) = &client_path {
         let client_cfg = build_client_config(
             "127.0.0.1:1080",
             &invite_url,
@@ -1738,12 +1517,24 @@ fn setup_bridge_and_client(generate_client: bool) {
             let m = client_cfg
                 .as_object_mut()
                 .expect("client config is an object");
+            m.insert(
+                "stream_mux_enabled".to_string(),
+                json!(transports.stream_mux),
+            );
+            // Copy only paired settings, never the bridge's private identity.
+            for key in ["h3_enabled", "h3_hostname", "vless_uuid_hex"] {
+                if let Some(value) = bridge_cfg.get(key) {
+                    m.insert(key.into(), value.clone());
+                }
+            }
             if let Some(ref doh) = transports.doh_front_domain {
                 m.insert("doh_front_domain".to_string(), json!(doh));
             }
             if let Some(ref zone) = transports.dnstt_domain {
                 m.insert("dnstt_enabled".to_string(), json!(true));
                 m.insert("dnstt_domain".to_string(), json!(zone));
+                let resolver = prompt_endpoint("DNS resolver for the client (IP:port)", true);
+                m.insert("dnstt_resolver".to_string(), json!(resolver));
             }
             // Proteus is a PER-CONNECTION property both ends must agree on: the
             // session handshake runs inside the pacer, so a client without it
@@ -1753,6 +1544,9 @@ fn setup_bridge_and_client(generate_client: bool) {
             // cannot talk to each other.
             if proteus.enabled {
                 m.insert("proteus".to_string(), json!(true));
+                if let Some(path) = &client_profile {
+                    m.insert("proteus_profile".into(), json!(path));
+                }
                 if let Some(b) = proteus.max_gb_day.as_ref() {
                     m.insert(
                         "proteus_max_gb_day".to_string(),
@@ -1770,28 +1564,17 @@ fn setup_bridge_and_client(generate_client: bool) {
                 m.insert("tun_enabled".to_string(), json!(true));
             }
         }
-        write_json(cp, &client_cfg);
-        Some(cp.as_str())
+        outputs.push(Output::json(cp, &client_cfg));
+    }
+
+    println!();
+    let unit_path = if prompt_yn("Also write a hardened systemd unit for this bridge", true) {
+        let path = prompt_str("  Write unit to", "mirage-bridge.service");
+        outputs.push(Output::new(&path, systemd_unit(&bind)));
+        Some(path)
     } else {
         None
     };
-
-    // Deployment artifact: a hardened systemd unit, so shipping this to a server
-    // is a copy plus two commands instead of a research project.
-    println!();
-    if prompt_yn("Also write a hardened systemd unit for this bridge", true) {
-        let unit_path = prompt_str("  Write unit to", "mirage-bridge.service");
-        write_systemd_unit(&unit_path, &bridge_path, &bind);
-        ok_line(&format!("{unit_path} written"));
-        note("Install with:");
-        note(&format!(
-            "  sudo install -Dm600 {bridge_path} /etc/mirage/{bridge_path}"
-        ));
-        note(&format!(
-            "  sudo install -Dm644 {unit_path} /etc/systemd/system/{unit_path}"
-        ));
-        note("  sudo systemctl daemon-reload && sudo systemctl enable --now mirage-bridge");
-    }
 
     // The announcement is epoch-rotated: it expires every hour. Publishing it
     // once by hand is therefore a deployment that stops being discoverable
@@ -1804,9 +1587,15 @@ fn setup_bridge_and_client(generate_client: bool) {
     note("DNS TXT discovery can publish itself if your DNS accepts RFC 2136");
     note("dynamic updates (BIND, Knot, PowerDNS, deSEC). Needs a TSIG key.");
     let dns_cfg = if prompt_yn("Publish announcements into a DNS zone you control", false) {
-        let server = prompt_str("  Authoritative server (host:port)", "127.0.0.1:53");
-        let zone = prompt_str("  Zone to update", "example.org");
-        let key_name = prompt_str("  TSIG key name", "mirage-key.");
+        let server = prompt_endpoint("  Authoritative server (host:port)", false);
+        let zone = prompt_hostname("  Zone to update");
+        let key_name = loop {
+            let name = prompt_str("  TSIG key name", "");
+            if mirage_common::cli::valid_hostname(&name.replace('_', "x")) {
+                break name;
+            }
+            warn_line("Enter the TSIG key name as DNS labels.");
+        };
         let secret_b64 = prompt_str("  TSIG secret (base64, hmac-sha256)", "");
         if secret_b64.trim().is_empty() {
             warn_line("no TSIG secret given - skipping DNS publishing");
@@ -1817,100 +1606,205 @@ fn setup_bridge_and_client(generate_client: bool) {
                 zone,
                 key_name,
                 secret_b64,
-                secret_path: "/etc/mirage/tsig.key".to_string(),
             })
         }
     } else {
         None
     };
 
+    let mut publish_paths = None;
     if !publish_relay_urls.is_empty() || dht_enabled || dns_cfg.is_some() {
         println!();
-        note("Announcements expire every epoch (1 h). A timer keeps them fresh.");
-        if prompt_yn(
-            "Also write a systemd timer that republishes every epoch",
-            true,
-        ) {
+        note("Publishing requires a matching keygen.json. This wizard does not write it.");
+        note("The service and timer are templates for deployments that already have one.");
+        if prompt_yn("Also write publisher templates for systemd 251+", false) {
             let svc_path = prompt_str("  Write publish unit to", "mirage-publish.service");
             let tmr_path = prompt_str("  Write publish timer to", "mirage-publish.timer");
-            write_publish_units(
-                &svc_path,
-                &tmr_path,
-                "keygen.json",
-                &publish_relay_urls,
-                dht_enabled,
-                dns_cfg.as_ref(),
-            );
-            ok_line(&format!("{svc_path} + {tmr_path} written"));
-            if let Some(d) = dns_cfg.as_ref() {
-                // 0600 before the bytes land, not after: a world-readable window,
-                // however brief, is all a local attacker needs.
-                write_secret_file("tsig.key", &d.secret_b64);
-                note("tsig.key written (0600). The unit reads the secret from this");
-                note("file rather than its command line, because /proc/<pid>/cmdline");
-                note("is world-readable and a unit file is too. Install with:");
-                note("  sudo install -Dm600 tsig.key /etc/mirage/tsig.key");
+            let (service, timer) =
+                publish_units(&publish_relay_urls, dht_enabled, dns_cfg.as_ref());
+            outputs.push(Output::new(&svc_path, service));
+            outputs.push(Output::new(&tmr_path, timer));
+            if let Some(d) = &dns_cfg {
+                outputs.push(Output::new("tsig.key", format!("{}\n", d.secret_b64)));
             }
-            note("These read the operator SECRET key. Whoever holds it can forge");
-            note("future announcements, so the bridge daemon deliberately does not.");
-            note("Installing on the bridge host is supported but collapses that");
-            note("separation; a separate operator host is stronger.");
-            note("Install (on whichever host holds keygen.json):");
-            note("  sudo install -Dm600 keygen.json /etc/mirage/keygen.json");
-            note(&format!(
-                "  sudo install -Dm644 {svc_path} {tmr_path} /etc/systemd/system/"
-            ));
-            note("  sudo systemctl daemon-reload && sudo systemctl enable --now mirage-publish.timer");
-            note("  systemctl list-timers mirage-publish.timer   # confirm next fire");
+            publish_paths = Some((svc_path, tmr_path));
         }
+    }
+
+    // Replace the bridge identity last, so an earlier I/O failure cannot
+    // invalidate existing invites.
+    outputs.push(Output::json(&bridge_path, &bridge_cfg));
+
+    // Review before anything touches the disk.
+    println!();
+    println!("{RULE}");
+    println!("  Review");
+    println!("{RULE}");
+    println!(
+        "  Listener       {}",
+        mirage_common::cli::listener_scope(&bind)
+    );
+    println!(
+        "  Carriers       {}",
+        active_transport_names(&transports).join(", ")
+    );
+    println!(
+        "  Separate forwarding destination   {}",
+        if transports.shadow_target.is_some() {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    println!(
+        "  Public DHT discovery              {}",
+        if dht_enabled { "yes" } else { "no" }
+    );
+    if proteus.enabled {
+        println!(
+            "  Bridge automatic recording        {}",
+            if bridge_profile.is_none() {
+                "yes"
+            } else {
+                "no"
+            }
+        );
+        if generate_client {
+            println!(
+                "  Client automatic recording        {}",
+                if client_profile.is_none() {
+                    "yes"
+                } else {
+                    "no"
+                }
+            );
+        }
+    }
+    println!(
+        "  Padding        {}",
+        if transports.pad_enabled { "on" } else { "off" }
+    );
+    println!(
+        "  Stream mux     {}",
+        if transports.stream_mux { "on" } else { "off" }
+    );
+    println!(
+        "  Relays circuits {}",
+        if relay_enabled { "yes" } else { "no" }
+    );
+    for output in &outputs {
+        println!("  Writing        {}", output.path.display());
+    }
+    println!();
+    if !prompt_yn("Write these files?", true) {
+        println!("Nothing written. Re-run mirage-setup to start over.");
+        std::process::exit(0);
+    }
+
+    save_outputs(&outputs);
+
+    if let Some(unit_path) = unit_path {
+        ok_line(&format!("{unit_path} written"));
+        note("Install on a host with systemd 251 or newer:");
+        note(&install_command(
+            &bridge_path,
+            "/etc/mirage/bridge.json",
+            0o600,
+        ));
+        note(&install_command(
+            &unit_path,
+            "/etc/systemd/system/mirage-bridge.service",
+            0o644,
+        ));
+        note("  sudo systemctl daemon-reload && sudo systemctl enable --now mirage-bridge");
+        note("The service reads a read-only snapshot. Edit /etc/mirage/bridge.json");
+        note("and restart mirage-bridge to apply changes.");
+    }
+
+    if let Some((svc_path, tmr_path)) = &publish_paths {
+        ok_line(&format!("{svc_path} + {tmr_path} templates written"));
+        if dns_cfg.is_some() {
+            note("tsig.key written. Keep this secret file private.");
+        }
+        note("Only install these templates for a deployment with an existing matching");
+        note("keygen.json containing the operator secret. This wizard does not write it.");
+        note("Use a separate operator host with systemd 251 or newer.");
+        note(&install_command(
+            "keygen.json",
+            "/etc/mirage/keygen.json",
+            0o600,
+        ));
+        if dns_cfg.is_some() {
+            note(&install_command("tsig.key", "/etc/mirage/tsig.key", 0o600));
+        }
+        note(&install_command(
+            svc_path,
+            "/etc/systemd/system/mirage-publish.service",
+            0o644,
+        ));
+        note(&install_command(
+            tmr_path,
+            "/etc/systemd/system/mirage-publish.timer",
+            0o644,
+        ));
+        note("Verify the deployment matches keygen.json before enabling the timer.");
     }
 
     // Collect active transport names for summary
     let active = active_transport_names(&transports);
 
-    let bridge_pk_hex = hex_of(&keys.bridge_ed_pk);
-
-    println!(
-        "\nDone. Written: {bridge_path}{}",
-        client_path_written
-            .map(|p| format!(", {p}"))
-            .unwrap_or_default()
-    );
-
     print_summary(
-        &bind,
-        &public_addr,
         &active,
-        &bridge_pk_hex,
-        Some(bridge_path.as_str()),
-        client_path_written,
-        &invite_url,
-        n_tokens,
-        token_ttl_hours,
-        invite_ttl_hours,
-        &publish_relay_urls,
-        dht_enabled,
+        &bridge_path,
+        client_path.as_deref(),
+        invite_path.as_deref(),
+        &invite_params,
     );
+}
+
+/// Match the client's offline checks before requesting any further details.
+/// Keep diagnostics independent of the pasted invite, which contains secrets.
+fn import_capabilities(url: &str, now: u64) -> Result<u32, &'static str> {
+    let invite = url
+        .strip_prefix("mirage://")
+        .and_then(|text| MasterInvite::decode_text(text).ok())
+        .ok_or("Cannot decode this invite. Paste the complete mirage:// URL.")?;
+    if !invite.is_valid_at(now) {
+        return Err("Invite expired or not yet valid. Check your clock and the invite lifetime.");
+    }
+    let ann = invite
+        .bootstrap_announcement
+        .ok_or("Invite has no bootstrap announcement.")?;
+    ann.verify(&invite.operator_ed25519_pk)
+        .map_err(|_| "Cannot verify the bootstrap announcement signature.")?;
+    if invite.bootstrap_tokens.is_empty() && invite.fs_bootstrap_tokens.is_empty() {
+        return Err("Invite has no bootstrap tokens.");
+    }
+    Ok(ann.transport_caps)
 }
 
 fn setup_client_from_invite() {
     // 1. Invite URL
-    let invite_url = loop {
+    let (invite_url, requires_proteus) = loop {
         let v = prompt_str("Paste invite URL (mirage://...)", "");
         if v.is_empty() {
             eprintln!("error: invite URL is required");
             std::process::exit(1);
         }
-        if v.starts_with("mirage://") {
-            break v;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        match import_capabilities(&v, now) {
+            Ok(caps) => break (v, caps & transport_caps::PROTEUS_REQUIRED != 0),
+            Err(message) => warn_line(message),
         }
-        println!("  Invalid - try again. (URL must start with mirage://)");
     };
 
     // 2. Local bind
     let local_bind = loop {
         let v = prompt_str("Local SOCKS5 bind address", "127.0.0.1:1080");
-        if validate_bind(&v) {
+        if valid_bind(&v) {
             break v;
         }
         println!("  Invalid - try again.");
@@ -1920,14 +1814,14 @@ fn setup_client_from_invite() {
     println!();
     let reality = prompt_yn("Enable Reality TLS", true);
     let reality_sni = if reality {
-        prompt_str("  Reality SNI (cover domain)", "www.example.com")
+        prompt_hostname("  Reality hostname from the bridge operator")
     } else {
         String::new()
     };
 
     let hysteria2 = prompt_yn("Enable Hysteria2 QUIC", false);
     let hysteria2_mbps = if hysteria2 {
-        prompt_u64("  Send rate in Mbps", 100)
+        prompt_hysteria2_rate()
     } else {
         100
     };
@@ -1935,8 +1829,8 @@ fn setup_client_from_invite() {
     let ss2022 = prompt_yn("Enable Shadowsocks-2022", false);
     let ss2022_psk_hex: Option<String> = if ss2022 {
         let psk = prompt_str("  SS-2022 PSK hex (from bridge operator)", "");
-        if psk.is_empty() {
-            eprintln!("error: SS-2022 PSK is required when SS-2022 is enabled");
+        if psk.len() != 64 || !psk.bytes().all(|b| b.is_ascii_hexdigit()) {
+            eprintln!("error: SS-2022 requires a 32-byte hex key");
             std::process::exit(1);
         }
         Some(psk)
@@ -1952,29 +1846,19 @@ fn setup_client_from_invite() {
     };
 
     let meek_front_domain = if prompt_yn("Enable meek (CDN-fronted HTTP long-poll)", false) {
-        let d = prompt_str("  CDN front domain (Host header, from bridge operator)", "");
-        if d.is_empty() {
-            None
-        } else {
-            Some(d)
-        }
+        prompt_optional_hostname("  CDN front domain (Host header, from bridge operator)")
     } else {
         None
     };
 
     let webrtc_signaling_host = if prompt_yn("Enable WebRTC (DTLS-SCTP data channel)", false) {
-        let h = prompt_str("  Signaling broker host (from bridge operator)", "");
-        if h.is_empty() {
-            None
-        } else {
-            Some(h)
-        }
+        prompt_optional_hostname("  Signaling broker host (from bridge operator)")
     } else {
         None
     };
     let webrtc_ice_servers: Vec<String> = if webrtc_signaling_host.is_some() {
         prompt_str(
-            "  STUN/TURN servers (blank = built-in; comma-separated)",
+            "  STUN/TURN servers (comma-separated, blank for host candidates only)",
             "",
         )
         .split(',')
@@ -1985,9 +1869,23 @@ fn setup_client_from_invite() {
         Vec::new()
     };
 
+    if !reality
+        && !hysteria2
+        && !ws
+        && meek_front_domain.is_none()
+        && webrtc_signaling_host.is_none()
+    {
+        if ss2022_psk_hex.is_some() {
+            eprintln!("error: the client refuses SS-2022 as its only carrier by default. Nothing written.");
+        } else {
+            eprintln!("error: select at least one carrier for the client. Nothing written.");
+        }
+        std::process::exit(1);
+    }
+
     let pad_enabled = prompt_yn(
         "Enable frame-padding (must match bridge's pad_enabled setting)",
-        false,
+        true,
     );
     let (pad_cbr, pad_cbr_frame_bytes, pad_cbr_interval_ms) = if pad_enabled {
         let cbr = prompt_yn(
@@ -2013,10 +1911,7 @@ fn setup_client_from_invite() {
         false,
     );
     let nostr_relays: Vec<String> = if nostr_enabled {
-        let raw = prompt_str(
-            "  Nostr relay WebSocket URLs (comma-separated)",
-            "wss://relay.damus.io,wss://nos.lol",
-        );
+        let raw = prompt_str("  Nostr relay WebSocket URLs (comma-separated)", "");
         raw.split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -2040,17 +1935,14 @@ fn setup_client_from_invite() {
     } else {
         Vec::new()
     };
-    let dht_enabled = prompt_yn(
-        "Enable mainline DHT discovery? (BEP-44, no relay list to block - recommended)",
-        true,
-    );
+    let dht_enabled = prompt_yn("Enable discovery through the public mainline DHT", false);
 
     // 4. Output path
     println!();
     let client_path = prompt_str("Write client config to", "client.json");
 
     // Build and write
-    let client_cfg = build_client_config(
+    let mut client_cfg = build_client_config(
         &local_bind,
         &invite_url,
         reality,
@@ -2071,17 +1963,52 @@ fn setup_client_from_invite() {
         &dns_discovery_apexes,
         dht_enabled,
     );
-    write_json(&client_path, &client_cfg);
+    if requires_proteus {
+        note("The invite requires Proteus. Confirm its settings with the bridge operator.");
+        client_cfg["proteus"] = json!(true);
+        if let Some(path) = ask_proteus_profile("client") {
+            client_cfg["proteus_profile"] = json!(path);
+        }
+    }
+    save_outputs(&[Output::json(&client_path, &client_cfg)]);
 
     println!("\nDone. Written: {client_path}");
     println!();
     println!("  To connect: mirage-client {client_path}");
-    println!("  SOCKS5 proxy will be available at {local_bind}");
+    println!(
+        "  SOCKS5 listener scope: {}",
+        mirage_common::cli::listener_scope(&local_bind)
+    );
 }
 
 // -- Entry point ---------------------------------------------------------------
 
 fn main() {
+    // Handle non-interactive requests before prompting or preparing outputs.
+    // A misplaced command argument may contain a private invite.
+    let mut args = std::env::args_os().skip(1);
+    if let Some(flag) = args.next() {
+        match (flag.to_str(), args.next()) {
+            (Some("--version" | "-V"), None) => {
+                println!("mirage-setup {}", env!("CARGO_PKG_VERSION"));
+            }
+            (Some("--help" | "-h"), None) => {
+                println!(
+                    "mirage-setup {}\n\nUsage: mirage-setup [--help | --version]\n\n\
+                     Run without arguments for the interactive setup wizard.\n\
+                     Choose a new deployment, bridge only, or client from invite.\n\
+                     Review output paths before saving. Keep the generated files private.",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+            _ => {
+                eprintln!("Unexpected arguments. Run mirage-setup --help for usage.");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+
     if let Err(e) = harden_process() {
         eprintln!("fatal: harden_process: {e}");
         std::process::exit(2);
@@ -2089,15 +2016,12 @@ fn main() {
 
     banner();
     println!();
-    println!("  This wizard writes ready-to-run config and prints the exact commands to");
-    println!(
-        "  deploy. It never phones home. {}",
-        paint("Press Ctrl+C at any time to abort.", C_SLATE)
-    );
+    println!("  Create configuration files and print the commands to run them.");
+    println!("  {}", paint("Press Ctrl+C to cancel.", C_SLATE));
     println!();
     println!("  {}", paint("What are you setting up?", C_TITLE));
     println!("  1. New deployment  - generate bridge.json + client.json");
-    println!("  2. Bridge only     - generate bridge.json (you already have a client)");
+    println!("  2. Bridge only     - generate bridge.json and a private invite file");
     println!("  3. Client only     - generate client.json (you have an invite URL)");
 
     let choice = loop {
@@ -2122,19 +2046,203 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn console_colour_requires_processed_output_and_vt() {
+        for mode in [0, 1, 3, 4, 6] {
+            assert!(!console_supports_colour(mode));
+        }
+        for mode in [5, 7, 15] {
+            assert!(console_supports_colour(mode));
+        }
+    }
+
+    #[test]
+    fn invite_flags_describe_the_selected_carriers_without_inventing_one() {
+        use transport_caps::*;
+        let mut t = TransportChoices {
+            dnstt_domain: Some("zone.example".into()),
+            ..Default::default()
+        };
+        assert!(announcement_caps(&t, true, true).is_err());
+        t.masque = true;
+        assert_eq!(
+            announcement_caps(&t, true, true),
+            Ok(QUIC_MASQUE | PROTEUS_REQUIRED | CIRCUIT_RELAY)
+        );
+        t.vless = true;
+        assert!(announcement_caps(&t, false, false).is_err());
+        t.dnstt_domain = None;
+        assert_eq!(announcement_caps(&t, false, false), Ok(QUIC_MASQUE | VLESS));
+        t.ws = true;
+        assert!(announcement_caps(&t, false, false).is_err());
+    }
+
+    #[test]
+    fn declining_last_overwrite_preserves_all_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = dir.path().join("bridge.json");
+        let client = dir.path().join("client.json");
+        let unit = dir.path().join("mirage-bridge.service");
+        std::fs::write(&bridge, "old identity").unwrap();
+        std::fs::write(&client, "old invite").unwrap();
+        let outputs = [
+            Output::new(&bridge, "new identity"),
+            Output::new(&unit, "new unit"),
+            Output::new(&client, "new invite"),
+        ];
+        let mut prompts = Vec::new();
+        let result = write_outputs(&outputs, |path| {
+            prompts.push(path.to_owned());
+            path != client.as_path()
+        });
+        assert!(result.unwrap_err().contains("Nothing written"));
+        assert_eq!(prompts, [bridge.clone(), client.clone()]);
+        assert_eq!(std::fs::read_to_string(&bridge).unwrap(), "old identity");
+        assert_eq!(std::fs::read_to_string(&client).unwrap(), "old invite");
+        assert!(!unit.exists());
+    }
+
+    #[test]
+    fn rejects_aliased_or_invalid_destinations_before_any_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = dir.path().join("bridge.json");
+        std::fs::write(&bridge, "old identity").unwrap();
+        let client = dir.path().join("client.json");
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        for invalid in [
+            bridge.clone(),
+            nested.join("../client.json"),
+            nested,
+            dir.path().join("missing/timer"),
+        ] {
+            let outputs = [
+                Output::new(&bridge, "new identity"),
+                Output::new(&client, "new invite"),
+                Output::new(invalid, "service"),
+            ];
+            let result = write_outputs(&outputs, |_| panic!("must validate all paths first"));
+            assert!(result.unwrap_err().contains("Nothing written"));
+            assert!(!client.exists());
+            assert_eq!(std::fs::read_to_string(&bridge).unwrap(), "old identity");
+        }
+    }
+
+    #[test]
+    fn staging_failure_keeps_existing_files_and_removes_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = dir.path().join("bridge.json");
+        let nested = dir.path().join("client");
+        std::fs::write(&bridge, "old identity").unwrap();
+        std::fs::create_dir(&nested).unwrap();
+        let outputs = [
+            Output::new(&bridge, "new identity"),
+            Output::new(nested.join("client.json"), "new invite"),
+        ];
+        let result = write_outputs(&outputs, |_| {
+            // Simulate a second destination becoming unavailable during review.
+            std::fs::remove_dir(&nested).unwrap();
+            true
+        });
+        assert!(result.unwrap_err().contains("Nothing written"));
+        assert_eq!(std::fs::read_to_string(bridge).unwrap(), "old identity");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn newly_created_destination_during_review_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = dir.path().join("bridge.json");
+        let key = dir.path().join("tsig.key");
+        std::fs::write(&bridge, "old identity").unwrap();
+        let outputs = [
+            Output::new(&bridge, "new identity"),
+            Output::new(&key, "new key"),
+        ];
+        let result = write_outputs(&outputs, |_| {
+            std::fs::write(&key, "other key").unwrap();
+            true
+        });
+        assert!(result.unwrap_err().contains("Nothing written"));
+        assert_eq!(std::fs::read_to_string(&bridge).unwrap(), "old identity");
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), "other key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_dangling_links_and_symlinked_parent_aliases() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let unit = dir.path().join("bridge.service");
+        let link = dir.path().join("link");
+        let dangling = dir.path().join("tsig.key");
+        symlink(dir.path(), &link).unwrap();
+        symlink(&unit, &dangling).unwrap();
+        for invalid in [dangling, link.join("bridge.service")] {
+            let outputs = [Output::new(&unit, "service"), Output::new(invalid, "key")];
+            assert!(write_outputs(&outputs, |_| true).is_err());
+            assert!(!unit.exists());
+        }
+    }
+
+    #[test]
+    fn approved_outputs_replace_existing_files_and_create_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let unit = dir.path().join("bridge.service");
+        let config = dir.path().join("bridge.json");
+        std::fs::write(&unit, "old unit").unwrap();
+        let cfg = json!({ "bind": "127.0.0.1:8181" });
+        let outputs = [
+            Output::new(&unit, systemd_unit("127.0.0.1:8181")),
+            Output::json(config.to_str().unwrap(), &cfg),
+        ];
+        let mut prompts = Vec::new();
+        write_outputs(&outputs, |path| {
+            prompts.push(path.to_owned());
+            true
+        })
+        .unwrap();
+        assert_eq!(prompts, [unit.clone()]);
+        assert_eq!(std::fs::read_to_string(unit).unwrap(), outputs[0].contents);
+        assert_eq!(
+            std::fs::read_to_string(config).unwrap(),
+            serde_json::to_string_pretty(&cfg).unwrap()
+        );
+    }
+
+    #[test]
+    fn bridge_unit_uses_private_config_and_fixed_install_names() {
+        let unit = systemd_unit("0.0.0.0:443");
+        for line in [
+            "LoadCredential=bridge.json:/etc/mirage/bridge.json",
+            "ExecStart=/usr/local/bin/mirage-bridge %d/bridge.json",
+            "DynamicUser=yes",
+            "StateDirectory=mirage",
+            "ProtectSystem=strict",
+            "AmbientCapabilities=CAP_NET_BIND_SERVICE",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line} in {unit}");
+        }
+        assert!(!unit.contains("keygen.json"));
+        assert!(!unit.contains("tsig.key"));
+        assert!(!systemd_unit("0.0.0.0:8443").contains("CAP_NET_BIND_SERVICE"));
+        assert_eq!(
+            install_command(
+                "deploy/Chris's bridge.json",
+                "/etc/mirage/bridge.json",
+                0o600
+            ),
+            "  sudo install -Dm600 -- 'deploy/Chris'\\''s bridge.json' /etc/mirage/bridge.json"
+        );
+    }
+
     /// The units are the whole automation: if the channel flags or the calendar
     /// are wrong, announcements silently stop rotating and the bridge quietly
     /// stops being discoverable an hour later. Nothing else catches that.
     #[test]
     fn publish_units_carry_the_operators_channels_and_a_utc_calendar() {
-        let dir = std::env::temp_dir().join(format!("mirage_units_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let svc = dir.join("mirage-publish.service");
-        let tmr = dir.join("mirage-publish.timer");
-        write_publish_units(
-            svc.to_str().expect("utf8"),
-            tmr.to_str().expect("utf8"),
-            "keygen.json",
+        let (s, t) = publish_units(
             &[
                 "wss://relay.damus.io".to_string(),
                 "wss://nos.lol".to_string(),
@@ -2142,12 +2250,21 @@ mod tests {
             true,
             None,
         );
-        let s = std::fs::read_to_string(&svc).expect("service written");
-        let t = std::fs::read_to_string(&tmr).expect("timer written");
 
         // Every channel the operator chose has to reach the command line, or the
         // timer runs forever publishing to somewhere they did not ask for.
-        assert!(s.contains("--from /etc/mirage/keygen.json"), "{s}");
+        assert!(
+            s.lines()
+                .any(|line| line == "LoadCredential=keygen.json:/etc/mirage/keygen.json"),
+            "{s}"
+        );
+        assert!(
+            s.contains("ExecStart=/usr/local/bin/mirage-publish --from %d/keygen.json"),
+            "{s}"
+        );
+        assert!(s.contains("DynamicUser=yes"), "{s}");
+        assert!(!s.contains("bridge.json"), "{s}");
+        assert!(!s.contains("tsig.key"), "{s}");
         assert!(s.contains(" --dht"), "DHT flag missing: {s}");
         assert!(s.contains("--relay wss://relay.damus.io"), "{s}");
         assert!(
@@ -2180,7 +2297,7 @@ mod tests {
         // source indentation into the file, and systemd rejects a line that starts
         // with whitespace - which a `contains` check waves straight through. This
         // shipped broken once for exactly that reason.
-        for (label, body) in [("service", &s), ("timer", &t)] {
+        for (label, body) in [("service", s.as_str()), ("timer", t)] {
             for (n, line) in body.lines().enumerate() {
                 assert!(
                     line.is_empty() || !line.starts_with(char::is_whitespace),
@@ -2195,25 +2312,14 @@ mod tests {
         }
 
         // A bridge with no Nostr relays must not get an empty --relay.
-        write_publish_units(
-            svc.to_str().expect("utf8"),
-            tmr.to_str().expect("utf8"),
-            "keygen.json",
-            &[],
-            true,
-            None,
-        );
-        let s = std::fs::read_to_string(&svc).expect("service written");
+        let (s, _) = publish_units(&[], true, None);
         assert!(!s.contains("--relay"), "no relays configured: {s}");
         assert!(s.contains(" --dht"), "{s}");
 
         // DNS TXT rotates only if every flag reaches the command line. A missing
         // --tsig-secret makes mirage-publish exit fatally, so the timer would run
         // hourly and never publish anything.
-        write_publish_units(
-            svc.to_str().expect("utf8"),
-            tmr.to_str().expect("utf8"),
-            "keygen.json",
+        let (s, _) = publish_units(
             &[],
             false,
             Some(&DnsUpdateCfg {
@@ -2221,15 +2327,14 @@ mod tests {
                 zone: "example.org".to_string(),
                 key_name: "mirage-key.".to_string(),
                 secret_b64: "c2VjcmV0".to_string(),
-                secret_path: "/etc/mirage/tsig.key".to_string(),
             }),
         );
-        let s = std::fs::read_to_string(&svc).expect("service written");
         for want in [
             "--dns-server 127.0.0.1:53",
             "--dns-zone example.org",
             "--tsig-name mirage-key.",
-            "--tsig-secret-file /etc/mirage/tsig.key",
+            "LoadCredential=tsig.key:/etc/mirage/tsig.key\n",
+            "--tsig-secret-file %d/tsig.key",
         ] {
             assert!(s.contains(want), "missing {want} in: {s}");
         }
@@ -2251,8 +2356,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let keyfile = dir.join("tsig.key");
-            write_secret_file(keyfile.to_str().expect("utf8"), "c2VjcmV0");
+            let dir = tempfile::tempdir().unwrap();
+            let keyfile = dir.path().join("tsig.key");
+            std::fs::write(&keyfile, "old secret").unwrap();
+            std::fs::set_permissions(&keyfile, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_outputs(&[Output::new(&keyfile, "c2VjcmV0\n")], |_| true).unwrap();
             let mode = std::fs::metadata(&keyfile)
                 .expect("key file written")
                 .permissions()
@@ -2262,7 +2370,5 @@ mod tests {
             let body = std::fs::read_to_string(&keyfile).expect("readable");
             assert_eq!(body.trim(), "c2VjcmV0");
         }
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

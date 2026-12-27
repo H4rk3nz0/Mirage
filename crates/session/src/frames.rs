@@ -57,7 +57,7 @@
 //! as a delivered property.**
 
 use mirage_crypto::chacha20poly1305::{
-    aead::{Aead, KeyInit, Payload},
+    aead::{Aead, AeadInPlace, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
 };
 use mirage_crypto::hkdf::Hkdf;
@@ -74,7 +74,7 @@ use crate::Role;
 pub const AEAD_TAG_LEN: usize = 16;
 
 /// Maximum plaintext per frame (§4.1).
-pub const MAX_FRAME_PLAINTEXT: usize = 16384;
+pub const MAX_FRAME_PLAINTEXT: usize = mirage_spec::MAX_FRAME_SIZE;
 
 /// Maximum outer-ciphertext length (plaintext + two tags).
 pub const MAX_OUTER_CT_LEN: usize = MAX_FRAME_PLAINTEXT + 2 * AEAD_TAG_LEN; // 16416
@@ -83,7 +83,7 @@ pub const MAX_OUTER_CT_LEN: usize = MAX_FRAME_PLAINTEXT + 2 * AEAD_TAG_LEN; // 1
 pub const MIN_OUTER_CT_LEN: usize = 1 + 2 * AEAD_TAG_LEN; // 33
 
 /// Wire-level length prefix size.
-const LEN_PREFIX_SIZE: usize = 2;
+pub(crate) const LEN_PREFIX_SIZE: usize = std::mem::size_of::<u16>();
 
 /// Direction byte for AAD (§4.2).
 #[repr(u8)]
@@ -124,7 +124,7 @@ impl Drop for DirState {
 // Key schedule (§3.5 + §5.1)
 
 fn direction_root(label: &[u8], k_pq: &[u8; 32], session_binding: &[u8; 32]) -> [u8; 32] {
-    let mut hasher = mirage_crypto::blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(mirage_crypto::blake3::Hasher::new());
     hasher.update(label);
     hasher.update(k_pq);
     hasher.update(session_binding);
@@ -132,7 +132,7 @@ fn direction_root(label: &[u8], k_pq: &[u8; 32], session_binding: &[u8; 32]) -> 
 }
 
 fn ratchet_root(label: &[u8], prev: &[u8; 32], epoch: u32, session_binding: &[u8; 32]) -> [u8; 32] {
-    let mut hasher = mirage_crypto::blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(mirage_crypto::blake3::Hasher::new());
     hasher.update(label);
     hasher.update(prev);
     hasher.update(&epoch.to_be_bytes());
@@ -160,7 +160,7 @@ fn ratchet_root(label: &[u8], prev: &[u8; 32], epoch: u32, session_binding: &[u8
 /// following the repo's `BLAKE3(x25519_ss || mlkem_ss)` hybrid convention
 /// (crates/crypto/src/lib.rs). Returned zeroizing.
 fn combine_kem_secret(x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let mut hasher = mirage_crypto::blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(mirage_crypto::blake3::Hasher::new());
     hasher.update(b"mirage-kem-combine-v1");
     hasher.update(x25519_ss);
     hasher.update(mlkem_ss);
@@ -178,7 +178,7 @@ fn ratchet_root_kem(
     session_binding: &[u8; 32],
     kem_secret: &[u8; 32],
 ) -> [u8; 32] {
-    let mut hasher = mirage_crypto::blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(mirage_crypto::blake3::Hasher::new());
     hasher.update(b"mirage-kem-reseed-v1");
     hasher.update(label);
     hasher.update(prev);
@@ -200,7 +200,7 @@ fn kem_confirmation_tag(
     session_binding: &[u8; 32],
     epoch: u32,
 ) -> [u8; 32] {
-    let mut hasher = mirage_crypto::blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(mirage_crypto::blake3::Hasher::new());
     hasher.update(b"mirage-kem-confirm-v1");
     hasher.update(new_i2r);
     hasher.update(new_r2i);
@@ -213,14 +213,13 @@ fn expand_cipher(root: &[u8; 32], epoch: u64) -> Result<([u8; 32], [u8; 12]), Se
     // Info: "mirage-cipher-v1-eN" where N is ASCII-decimal epoch.
     let info = format!("mirage-cipher-v1-e{}", epoch);
     let hk = Hkdf::<Sha256>::from_prk(root).map_err(|_| SessionError::State("hkdf from_prk"))?;
-    let mut out = [0u8; 44];
-    hk.expand(info.as_bytes(), &mut out)
+    let mut out = Zeroizing::new([0u8; 44]);
+    hk.expand(info.as_bytes(), &mut out[..])
         .map_err(|_| SessionError::State("hkdf expand"))?;
     let mut key = [0u8; 32];
     key.copy_from_slice(&out[..32]);
     let mut iv = [0u8; 12];
     iv.copy_from_slice(&out[32..]);
-    out.zeroize();
     Ok((key, iv))
 }
 
@@ -328,21 +327,16 @@ impl SessionFramer {
     /// Construct a framer from the handshake's `SessionKeys`.
     ///
     /// Consumes the inner `transport` (Noise TransportState) and uses
-    /// `mlkem_ss` to derive the outer-layer direction roots. After this,
-    /// `keys.mlkem_ss` is zeroized (caller's copy still in scope goes away
-    /// at the end of their stack frame).
-    pub fn from_session_keys(mut keys: SessionKeys, role: Role) -> Result<Self, SessionError> {
+    /// `mlkem_ss` to derive the outer-layer direction roots. The shared
+    /// secret is dropped as soon as both roots have been derived.
+    pub fn from_session_keys(keys: SessionKeys, role: Role) -> Result<Self, SessionError> {
         let session_binding = keys.session_binding;
-        // Copy K_pq into a Zeroizing local so this copy is wiped on drop (arrays
-        // are Copy, so a bare `[u8; 32]` copy would otherwise linger on the
-        // stack), and immediately zero the field on the source struct.
-        let k_pq = Zeroizing::new(keys.mlkem_ss);
-        keys.zeroize_ss();
+        let k_pq = keys.mlkem_ss.as_bytes();
 
-        // §3.5: K_session_{i2r,r2i} = BLAKE3(label || K_pq || session_binding).
         // Labels MUST match spec bytes exactly (17 bytes each).
-        let k_session_i2r = direction_root(b"mirage-key-i2r-v1", &k_pq, &session_binding);
-        let k_session_r2i = direction_root(b"mirage-key-r2i-v1", &k_pq, &session_binding);
+        let k_session_i2r = direction_root(b"mirage-key-i2r-v1", k_pq, &session_binding);
+        let k_session_r2i = direction_root(b"mirage-key-r2i-v1", k_pq, &session_binding);
+        drop(keys.mlkem_ss);
 
         // §3.5: epoch-0 cipher keys + IVs
         let (k_i2r, iv_i2r) = expand_cipher(&k_session_i2r, 0)?;
@@ -374,10 +368,6 @@ impl SessionFramer {
                 },
             ),
         };
-
-        // `k_pq` is a Zeroizing local and wipes itself on drop at end of scope;
-        // K_session_* remain for the ratchet and are zeroized by the framer's Drop.
-        drop(k_pq);
 
         Ok(Self {
             session_binding,
@@ -456,13 +446,17 @@ impl SessionFramer {
             return Err(SessionError::State("plaintext exceeds 16384"));
         }
 
-        // --- Inner layer: snow TransportState ---
-        let mut inner_buf = vec![0u8; plaintext.len() + AEAD_TAG_LEN];
+        // Allocate the final frame once, leaving room for the length prefix
+        // and both tags. Protect the intermediate on every early return.
+        let mut wire = Zeroizing::new(Vec::with_capacity(
+            LEN_PREFIX_SIZE + plaintext.len() + 2 * AEAD_TAG_LEN,
+        ));
+        wire.resize(LEN_PREFIX_SIZE + plaintext.len() + AEAD_TAG_LEN, 0);
         let inner_len = self
             .inner
-            .write_message(plaintext, &mut inner_buf)
+            .write_message(plaintext, &mut wire[LEN_PREFIX_SIZE..])
             .map_err(SessionError::Noise)?;
-        inner_buf.truncate(inner_len);
+        wire.truncate(LEN_PREFIX_SIZE + inner_len);
 
         // --- Outer layer: ChaCha20-Poly1305 with our direction key ---
         let direction = self.send_direction();
@@ -470,19 +464,18 @@ impl SessionFramer {
         let nonce = nonce_bytes(&self.send.iv, self.epoch, self.send.seq);
 
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&self.send.key));
-        let outer_ct = cipher
-            .encrypt(
+        // The provider overwrites the inner ciphertext. Only the final
+        // bytes ready to send leave the zeroizing guard.
+        let tag = cipher
+            .encrypt_in_place_detached(
                 Nonce::from_slice(&nonce),
-                Payload {
-                    msg: &inner_buf,
-                    aad: &aad,
-                },
+                &aad,
+                &mut wire[LEN_PREFIX_SIZE..],
             )
             .map_err(|_| SessionError::State("outer aead encrypt failed"))?;
-
-        inner_buf.zeroize();
-
-        if outer_ct.len() > MAX_OUTER_CT_LEN {
+        wire.extend_from_slice(&tag);
+        let outer_len = wire.len() - LEN_PREFIX_SIZE;
+        if outer_len > MAX_OUTER_CT_LEN {
             return Err(SessionError::State("outer ct exceeds max"));
         }
 
@@ -495,10 +488,8 @@ impl SessionFramer {
             .checked_add(1)
             .ok_or(SessionError::State("send seq overflow"))?;
 
-        let mut wire = Vec::with_capacity(LEN_PREFIX_SIZE + outer_ct.len());
-        wire.extend_from_slice(&(outer_ct.len() as u16).to_be_bytes());
-        wire.extend_from_slice(&outer_ct);
-        Ok(wire)
+        wire[..LEN_PREFIX_SIZE].copy_from_slice(&(outer_len as u16).to_be_bytes());
+        Ok(std::mem::take(&mut *wire))
     }
 
     /// Decrypt a wire frame and return the plaintext.
@@ -753,9 +744,9 @@ impl SessionFramer {
     ///
     /// Structurally an epoch advance (fresh key+iv, `seq = 0`, one-epoch grace
     /// window retained, inner snow layer untouched) but the new roots fold in
-    /// the KEM secret via [`ratchet_root_kem`] instead of a pure hash step.
+    /// the KEM secret via `ratchet_root_kem` instead of a pure hash step.
     /// BOTH peers MUST call this with the IDENTICAL `(x25519_ss, mlkem_ss)` for
-    /// the same epoch or they desync; the returned [`kem_confirmation_tag`] lets
+    /// the same epoch or they desync; the returned `kem_confirmation_tag` lets
     /// the transport layer verify that before relying on the new keys (ML-KEM
     /// implicit rejection means a tampered ciphertext silently yields a
     /// different secret). Returns the confirmation tag on success.
@@ -912,7 +903,7 @@ mod tests {
 
         // Both sides derived the same binding - sanity check.
         assert_eq!(i_keys.session_binding, r_keys.session_binding);
-        assert_eq!(i_keys.mlkem_ss, r_keys.mlkem_ss);
+        assert!(i_keys.mlkem_ss.as_bytes() == r_keys.mlkem_ss.as_bytes());
 
         let i_framer = SessionFramer::from_session_keys(i_keys, Role::Initiator).unwrap();
         let r_framer = SessionFramer::from_session_keys(r_keys, Role::Responder).unwrap();
@@ -920,6 +911,29 @@ mod tests {
     }
 
     // ---- tests ----
+
+    #[test]
+    #[ignore = "offline frame throughput measurement, use --release --ignored --nocapture"]
+    fn measure_session_frame_send() {
+        for (size, count) in [(128, 16384), (1460, 4096), (MAX_FRAME_PLAINTEXT, 512)] {
+            let (mut sender, mut receiver) = run_handshake_pair();
+            let payload: Vec<_> = (0..251u8).cycle().take(size).collect();
+            let mut frames = Vec::with_capacity(count);
+            let start = std::time::Instant::now();
+            for _ in 0..count {
+                frames.push(sender.send(&payload).unwrap());
+            }
+            let elapsed = start.elapsed();
+            for frame in frames {
+                assert_eq!(frame.len(), LEN_PREFIX_SIZE + size + 2 * AEAD_TAG_LEN);
+                assert!(receiver.recv(&frame).unwrap() == payload);
+            }
+            println!(
+                "cipher=session plaintext_size={size} records={count} wall_us={}",
+                elapsed.as_micros()
+            );
+        }
+    }
 
     #[test]
     fn roundtrip_both_directions() {

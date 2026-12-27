@@ -4,7 +4,7 @@
 //!
 //! # Module layout
 //!
-//! - [`derive`] - rolling info-hash / cipher-key derivation (§4)
+//! - [`mod@derive`] - rolling info-hash / cipher-key derivation (§4)
 //! - [`wire`] - announcement / revocation codecs (§5, §7)
 //! - [`seal`] - per-epoch ChaCha20-Poly1305 seal/open (§5.5)
 //! - [`error`] - discovery-layer errors
@@ -31,6 +31,7 @@ pub mod invite;
 pub mod mesh;
 pub mod pipeline;
 pub mod pool;
+pub mod protocol;
 pub mod ratchet;
 pub mod refresh;
 pub mod refresh_client;

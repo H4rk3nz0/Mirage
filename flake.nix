@@ -17,6 +17,8 @@
   #   nix build .#mirage-bridge
   #   nix build .#mirage-client
   #   nix build .#mirage-keygen
+  #   nix build .#mirage-setup
+  #   nix build .#mirage-publish
   #   nix build .#mirage-rotate
   #
   # Build comparison (not a reproducibility guarantee without a flake lock):
@@ -60,7 +62,6 @@
           # make the output byte-for-byte reproducible.
           RUSTFLAGS = "-C debuginfo=0";
           CARGO_INCREMENTAL = "0";
-          cargoBuildFlags = [ "--locked" "--release" ];
           doCheck = false;  # Tests run in CI.
           meta = with pkgs.lib; {
             description = "Mirage protocol";
@@ -72,7 +73,9 @@
         mkBin = { name, bin ? name, pkg ? "mirage-bridge" }: rustPlatform.buildRustPackage (commonAttrs // {
           pname = name;
           version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
-          cargoBuildFlags = commonAttrs.cargoBuildFlags ++ [ "-p" pkg "--bin" bin ];
+          # buildRustPackage selects the release profile and uses the lock
+          # file above. Cargo rejects duplicate profile options.
+          cargoBuildFlags = [ "-p" pkg "--bin" bin ];
         });
       in
       {
@@ -91,6 +94,8 @@
             name = "mirage-keygen";
             pkg = "mirage-bridge";
           };
+          mirage-setup = mkBin { name = "mirage-setup"; };
+          mirage-publish = mkBin { name = "mirage-publish"; };
           mirage-rotate = mkBin {
             name = "mirage-rotate";
             pkg = "mirage-bridge";
@@ -107,6 +112,8 @@
               self.packages.${system}.mirage-bridge
               self.packages.${system}.mirage-client
               self.packages.${system}.mirage-keygen
+              self.packages.${system}.mirage-setup
+              self.packages.${system}.mirage-publish
               self.packages.${system}.mirage-rotate
               self.packages.${system}.mirage-cohort-refresh
             ];

@@ -197,17 +197,12 @@ else
   ok "newrun.sh refuses an ephemeral runs-root"
 fi
 
-# --- 5. NEGATIVE tests: the refusals must actually fire ----------------------
-#
-# A fixture that only exercises the happy path is one notch short, which is the
-# shape every defect this session has taken. Defect 3 in particular LOOKED like a
-# happy path: green guards, real transfers, complete manifest, and no wire
-# observations. So each refusal is driven with input that should trigger it.
+# A complete manifest can still lack observations. Check each refusal separately.
 echo "--- negative tests ---"
 NEG="$FIX/neg"; mkdir -p "$NEG"
 
 mkneg() { # $1=name; builds a minimal, VALID run dir then lets the caller break it
-  rm -rf "$NEG/$1"; mkdir -p "$NEG/$1"
+  rm -rf -- "${NEG:?}/${1:?}"; mkdir -p "$NEG/$1"
   python3 - "$NEG/$1" <<'PY'
 import json, sys
 d = sys.argv[1]

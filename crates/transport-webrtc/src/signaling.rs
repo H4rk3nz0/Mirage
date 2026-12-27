@@ -16,7 +16,7 @@
 //!     a bare, UA-less POST is itself the tell the meek carrier fixed.
 //!   * The `Content-Type: application/sdp` body actually PARSES as SDP. Since
 //!     red-team #10 the payload is a sealed AEAD blob, not cleartext SDP, so we
-//!     carry its base64 inside a minimal SDP session description ([`encode_sdp_envelope`])
+//!     carry its base64 inside a minimal SDP session description (`encode_sdp_envelope`)
 //!     rather than shipping opaque bytes under a media type that claims SDP.
 //!
 //! Hand-rolled HTTP over the workspace's plain sockets (no reqwest/hyper), the
@@ -406,9 +406,9 @@ impl Signaling for HttpSignaling {
 }
 
 /// Read one HTTP request off `stream` and return `(path, offer_sdp, seal_key)`.
-/// Bridge side. Bounds the body at [`MAX_SDP_BYTES`].
+/// Bridge side. Bounds the body at `MAX_SDP_BYTES`.
 ///
-/// The POST body is an SDP envelope ([`encode_sdp_envelope`]) whose base64
+/// The POST body is an SDP envelope (`encode_sdp_envelope`) whose base64
 /// payload decodes to `ephemeral_pk(32) || nonce || ciphertext`. We DH our
 /// static secret against the client's ephemeral public key to recover the
 /// per-exchange seal key (#10), then open the offer. The returned `seal_key`

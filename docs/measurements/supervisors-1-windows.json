@@ -1,0 +1,359 @@
+{
+  "schema_version": 1,
+  "test_sha256": "fcb90e8d656b2518b0240f73a33ffa7f700c522f4cd249c5a934a5d482211f5d",
+  "windows_build": 29648,
+  "warmup_cycles_each": 1,
+  "samples": [
+    {
+      "scheduled_s": 0,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 10
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 11
+      }
+    },
+    {
+      "scheduled_s": 1,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 1019
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 1021
+      }
+    },
+    {
+      "scheduled_s": 3,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 3015
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 3018
+      }
+    },
+    {
+      "scheduled_s": 6,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 6017
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 6019
+      }
+    },
+    {
+      "scheduled_s": 10,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 10018
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 10020
+      }
+    },
+    {
+      "scheduled_s": 20,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 20007
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 20009
+      }
+    },
+    {
+      "scheduled_s": 30,
+      "phase": "settling",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 30017
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 30018
+      }
+    },
+    {
+      "scheduled_s": 45,
+      "phase": "settling",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 45007
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 45009
+      }
+    },
+    {
+      "scheduled_s": 60,
+      "phase": "settling",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 60010
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 60012
+      }
+    },
+    {
+      "scheduled_s": 70,
+      "phase": "baseline",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 70017
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 70019
+      }
+    },
+    {
+      "scheduled_s": 75,
+      "phase": "baseline",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 75005
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 75007
+      }
+    },
+    {
+      "scheduled_s": 80,
+      "phase": "baseline",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 80014
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 80016
+      }
+    },
+    {
+      "scheduled_s": 90,
+      "phase": "work",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 90010
+      },
+      "restart": {
+        "handles": 157,
+        "threads": 10,
+        "elapsed_ms": 90011
+      }
+    },
+    {
+      "scheduled_s": 105,
+      "phase": "work",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 105004
+      },
+      "restart": {
+        "handles": 153,
+        "threads": 6,
+        "elapsed_ms": 105006
+      }
+    },
+    {
+      "scheduled_s": 120,
+      "phase": "work",
+      "idle": {
+        "handles": 143,
+        "threads": 5,
+        "elapsed_ms": 120014
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 120016
+      }
+    },
+    {
+      "scheduled_s": 135,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 135015
+      },
+      "restart": {
+        "handles": 144,
+        "threads": 5,
+        "elapsed_ms": 135017
+      }
+    },
+    {
+      "scheduled_s": 150,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 150018
+      },
+      "restart": {
+        "handles": 144,
+        "threads": 6,
+        "elapsed_ms": 150019
+      }
+    },
+    {
+      "scheduled_s": 165,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 165011
+      },
+      "restart": {
+        "handles": 144,
+        "threads": 6,
+        "elapsed_ms": 165013
+      }
+    },
+    {
+      "scheduled_s": 180,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 3,
+        "elapsed_ms": 180041
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 180051
+      }
+    },
+    {
+      "scheduled_s": 195,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 195008
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 195010
+      }
+    },
+    {
+      "scheduled_s": 210,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 210008
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 210010
+      }
+    },
+    {
+      "scheduled_s": 240,
+      "phase": "final",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 240006
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 240008
+      }
+    },
+    {
+      "scheduled_s": 245,
+      "phase": "final",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 245018
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 245019
+      }
+    },
+    {
+      "scheduled_s": 250,
+      "phase": "final",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 250008
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 250010
+      }
+    }
+  ],
+  "outcomes": {
+    "idle": {
+      "sent_ms": 80016,
+      "cycles": 0,
+      "duration_ms": 0,
+      "exit_code": 0
+    },
+    "restart": {
+      "sent_ms": 80022,
+      "cycles": 1000,
+      "duration_ms": 54589,
+      "exit_code": 0
+    }
+  },
+  "stage": "completed"
+}

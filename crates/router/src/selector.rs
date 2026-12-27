@@ -69,7 +69,7 @@ pub struct BridgeCandidate {
     /// long-term identity).
     pub operator_id: [u8; 16],
     /// Transport names this bridge supports. Names match
-    /// [`mirage_transport::ClientTransport::name`] return values.
+    /// `mirage_transport::ClientTransport::name` return values.
     /// Owned `Vec` (rather than `&'static [&'static str]`) so the
     /// list can be built at runtime from a `transport_caps`
     /// bitfield via
@@ -101,9 +101,8 @@ impl BridgeCandidate {
     /// anti-affinity input is captured from the primary endpoint.
     ///
     /// Returns [`SelectorError::NoTransports`] if `transport_caps`
-    /// resolves to an empty name list (closes [RT-S5]). The wire
-    /// decoder already enforces non-zero caps; this guard catches
-    /// direct struct construction that bypassed it.
+    /// resolves to an empty carrier list. A nonzero announcement may contain
+    /// only requirements, features or historical bit assignments.
     pub fn from_announcement(
         announcement: &Announcement,
         operator_pk: &[u8; 32],
@@ -814,6 +813,21 @@ mod tests {
         let cand = BridgeCandidate::from_announcement(&ann, &[0x42; 32], None).unwrap();
         assert_eq!(cand.static_pk, ann.bridge_x25519_pk);
         assert_ne!(cand.static_pk, [0x42; 32], "must use bridge pk, not op pk");
+    }
+
+    #[test]
+    fn retired_entries_and_modifiers_do_not_supply_a_route() {
+        use transport_caps::*;
+        let modifiers = OBFS4 | HLS | VLESS | PROTEUS_REQUIRED | CIRCUIT_RELAY;
+        let mut ann = fake_announcement(WS_TUNNEL);
+        ann.transport_caps = modifiers;
+        assert_eq!(
+            BridgeCandidate::from_announcement(&ann, &[0; 32], None).unwrap_err(),
+            SelectorError::NoTransports
+        );
+        ann.transport_caps |= WS_TUNNEL;
+        let cand = BridgeCandidate::from_announcement(&ann, &[0; 32], None).unwrap();
+        assert_eq!(cand.transports, vec![NAME_WS_TUNNEL]);
     }
 
     #[test]

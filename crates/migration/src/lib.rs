@@ -24,7 +24,7 @@
 //! - [`MigrationPolicy`] - operator-tunable thresholds
 //!   (validation timeout, max-migration-rate, etc).
 //!
-//! # [warn] SUPERSEDED - do not wire this; QUIC already does it
+//! # SUPERSEDED - do not wire this; QUIC already does it
 //!
 //! **This crate is a complete, tested state machine that should not be
 //! wired, because the thing it implements already works.** Nothing depends

@@ -97,7 +97,7 @@ pub async fn announcement_version_tag_leak() -> AdversaryResult {
     Ok(DetectionVerdict::Defended)
 }
 
-/// Boxed [`Adversary`] wrapper.
+/// Boxed [`Adversary`](crate::Adversary) wrapper.
 pub struct AnnouncementVersionTagLeak;
 
 #[async_trait::async_trait]

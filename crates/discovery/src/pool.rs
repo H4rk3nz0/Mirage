@@ -4,7 +4,7 @@
 //! the network is currently showing) and the *transport* / *session* layer
 //! (which endpoint do we actually try next?). It:
 //!
-//! 1. Absorbs announcements from [`ClientSubscriber::fetch_for_epoch`].
+//! 1. Absorbs announcements from [`crate::pipeline::ClientSubscriber::fetch_for_epoch`].
 //! 2. Absorbs revocations and removes revoked bridges immediately.
 //! 3. Tracks per-bridge health counters (success, fail, last-seen).
 //! 4. Picks a bridge for the next connection attempt using a simple,

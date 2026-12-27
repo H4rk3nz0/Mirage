@@ -57,7 +57,7 @@ podman build -t "$IMG" "$WORK/build" >/dev/null || { echo "image build failed"; 
 say "3. Generate config (Raw invite) + inject WebRTC on both ends"
 mkdir -p "$WORK/cfg"
 "$ROOT/target/release/mirage-keygen" --bridge-endpoint "$BRIDGE_IP:8443" \
-  --write-bridge-config "$WORK/cfg/bridge.json" \
+  --force --write-bridge-config "$WORK/cfg/bridge.json" \
   --write-client-config "$WORK/cfg/client.json" >/dev/null || { echo "keygen failed"; exit 1; }
 python3 - "$WORK/cfg/bridge.json" "$WORK/cfg/client.json" "$BRIDGE_IP" <<'PY'
 import json,sys
@@ -99,7 +99,7 @@ sleep 1
 podman exec mirage-bridge sh -c 'head -2 /tmp/td.log 2>/dev/null'
 
 say "6. Wait for bridge readiness, then restart client for a FRESH handshake"
-for i in $(seq 1 20); do
+for _ in {1..20}; do
   podman exec mirage-bridge sh -c "ss -ltn 2>/dev/null | grep -q ':8443'" && break
   sleep 0.5
 done

@@ -173,7 +173,7 @@ pub fn mirage_event_kind(info_hash: &[u8; 20]) -> u64 {
 pub const MIRAGE_EVENT_KIND: u64 = 30303;
 
 /// Build a [`NostrEvent`] step by step. Caller signs at the end via
-/// [`crate::signing::sign_event_from_parts`].
+/// [`Self::compute_id`] and [`crate::signing::sign_event_id`].
 #[derive(Debug, Clone)]
 pub struct NostrEventParts {
     /// Unix seconds.

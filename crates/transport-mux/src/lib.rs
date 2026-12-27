@@ -63,10 +63,9 @@
 //!
 //! # Crate structure
 //!
-//! - [`mux`] - [`ProtocolMux`], [`MuxConfig`], [`MuxResult`],
+//! - `mux` - [`ProtocolMux`], [`MuxConfig`], [`MuxResult`],
 //!   [`ProtocolKind`], and the [`detect_kind`] classification function.
-//! - [`prefix`] - [`PrefixedStream`] utility adapter.
-//! - [`ss2022`] - internal SS-2022 peek-auth helper (not re-exported).
+//! - `prefix` - [`PrefixedStream`] utility adapter.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

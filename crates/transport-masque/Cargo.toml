@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "MASQUE / HTTP-3 (QUIC) transport for Mirage: carries the Mirage session inside HTTP/3 DATA frames over quinn, so the wire looks like HTTP/3 web traffic."
+description = "HTTP/3 transport for Mirage using Quinn"
 
 [dependencies]
 mirage-common = { workspace = true }

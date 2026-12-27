@@ -1,92 +1,131 @@
 #!/usr/bin/env bash
-# Build Mirage release archives into ./dist/.
-#
-#   Linux (server + client) and Windows (client) are cross-compiled with
-#   `cross` (Docker/Podman).  Install it once:   cargo install cross
-#   macOS (client, Intel + Apple Silicon) builds natively - run this on a Mac.
-#
-# Client binaries include the TUN VPN feature (runtime-opt-in via `tun_enabled`);
-# set CLIENT_FEATURES="" for a proxy-only client.  Targets that fail are skipped,
-# so this builds everything the current host *can* build.
-set -uo pipefail
-cd "$(dirname "$0")/.."                                   # repo root
+# Build local release archives into ./dist/. Linux and Windows use cross
+# (Docker/Podman); macOS clients and the host GUI use Cargo. The client
+# includes TUN support by default; enable it at runtime with tun_enabled.
+# Skip unavailable builders, but return failure for any attempted target
+# that fails. Each archive is replaced only after a complete successful build.
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-DIST="dist"; mkdir -p "$DIST"
-CLIENT_FEATURES="${CLIENT_FEATURES-tun}"
-# `cross` prefers Docker; fall back to Podman when that's all we have.
-command -v docker >/dev/null 2>&1 || export CROSS_CONTAINER_ENGINE="${CROSS_CONTAINER_ENGINE:-podman}"
-
-SERVER_BINS=(--bin mirage-bridge --bin mirage-keygen --bin mirage-publish)
-
-#   target                          role    builder
-TARGETS=(
-  "x86_64-unknown-linux-musl        both    cross"       # Linux x86-64
-  "aarch64-unknown-linux-musl       both    cross"       # Linux ARM64
-  "armv7-unknown-linux-musleabihf   both    cross"       # Linux ARMv7 (Pi 2+, routers)
-  "x86_64-pc-windows-gnu            client  cross"       # Windows x86-64
-  "x86_64-apple-darwin              client  cargo"       # macOS Intel        (Mac only)
-  "aarch64-apple-darwin             client  cargo"       # macOS Apple Silicon (Mac only)
-)
-# Extra ARM variant - uncomment if you need older soft-float ARM:
-#   "arm-unknown-linux-musleabi     both    cross"
-# MIPS is intentionally omitted: mips*-unknown-linux-* are Rust tier 3 (no
-# rustup std; nightly + -Zbuild-std only) and `ring` has no MIPS asm.
-
-for row in "${TARGETS[@]}"; do
-  read -r target role builder _ <<<"$row"
-  [[ "$target" == *apple-darwin* && "$(uname -s)" != Darwin ]] && { echo "SKIP $target - Apple targets build only on macOS"; continue; }
-  command -v "$builder" >/dev/null 2>&1 || { echo "SKIP $target - '$builder' not found (run: cargo install cross)"; continue; }
-  [[ "$builder" == cargo ]] && rustup target add "$target" >/dev/null 2>&1
-
-  echo "==> building $target ($role)"
-  ok=1
-  [[ "$role" == both ]] && { "$builder" build --release --locked --target "$target" "${SERVER_BINS[@]}" || ok=0; }
-  feats=(); [[ -n "$CLIENT_FEATURES" ]] && feats=(--features "$CLIENT_FEATURES")
-  "$builder" build --release --locked --target "$target" -p mirage-client "${feats[@]}" || ok=0
-  [[ "$ok" == 1 ]] || echo "!! $target had build failures - packaging whatever produced"
-
-  # Collect + archive.
-  ext=""; [[ "$target" == *windows* ]] && ext=".exe"
-  out="$DIST/mirage-$VERSION-$target"; rm -rf "$out"; mkdir -p "$out"
-  for b in mirage-client mirage-bridge mirage-keygen mirage-publish; do
-    cp -f "target/$target/release/$b$ext" "$out/" 2>/dev/null || true
-  done
-  # Windows: bundle the WireGuard Wintun driver the TUN client loads (pinned + verified).
-  if [[ "$target" == *windows* && -n "$CLIENT_FEATURES" ]]; then
-    wt=0.14.1; sha=07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
-    if curl -fsSL "https://git.zx2c4.com/wintun/builds/wintun-$wt.zip" -o "$DIST/wintun.zip" \
-       && echo "$sha  $DIST/wintun.zip" | sha256sum -c - >/dev/null 2>&1 \
-       && unzip -qo "$DIST/wintun.zip" -d "$DIST/wt"; then
-      cp "$DIST/wt/wintun/bin/amd64/wintun.dll" "$out/"
-    else
-      echo "   (wintun.dll not bundled - fetch it from https://www.wintun.net/ next to the .exe)"
-    fi
-    rm -rf "$DIST/wt" "$DIST/wintun.zip"
-  fi
-  base="mirage-$VERSION-$target"
-  ( cd "$DIST" && if [[ "$target" == *windows* ]]; then zip -qr "$base.zip" "$base"; else tar czf "$base.tar.gz" "$base"; fi )
-  echo "   -> $DIST/$base.$([[ "$target" == *windows* ]] && echo zip || echo tar.gz)"
-done
-
-# ---- Desktop GUI (mirage-client-gui) ----
-# Built for the HOST's native desktop target only. The Slint GUI cannot be
-# musl-static (its winit backend dlopens X11/Wayland at run time), so it is a
-# glibc/macOS/Windows dynamic build, packaged with a matching mirage-client (the
-# GUI supervises it). No system build libraries are needed.
-HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-echo "==> building desktop GUI for host $HOST_TARGET"
-if rustup target add "$HOST_TARGET" >/dev/null 2>&1; cargo build --release --locked --target "$HOST_TARGET" -p mirage-client-gui -p mirage-client; then
-  ext=""; [[ "$HOST_TARGET" == *windows* ]] && ext=".exe"
-  gout="$DIST/mirage-$VERSION-$HOST_TARGET-gui"; rm -rf "$gout"; mkdir -p "$gout"
-  for b in mirage-client-gui mirage-client; do
-    cp -f "target/$HOST_TARGET/release/$b$ext" "$gout/" 2>/dev/null || true
-  done
-  gbase="mirage-$VERSION-$HOST_TARGET-gui"
-  ( cd "$DIST" && if [[ "$HOST_TARGET" == *windows* ]]; then zip -qr "$gbase.zip" "$gbase"; else tar czf "$gbase.tar.gz" "$gbase"; fi )
-  echo "   -> $DIST/$gbase.$([[ "$HOST_TARGET" == *windows* ]] && echo zip || echo tar.gz)"
-else
-  echo "!! GUI build failed for $HOST_TARGET - skipped"
+VERSION="$(awk '
+  /^\[/ { workspace = /^\[workspace\.package\][[:space:]]*$/ }
+  workspace && /^version[[:space:]]*=[[:space:]]*"/ { split($0, parts, "\""); print parts[2]; exit }
+' Cargo.toml)"
+if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+  echo "Cannot read workspace.package.version from Cargo.toml" >&2
+  exit 1
 fi
 
-echo; echo "Archives in ./$DIST/  (macOS targets build only on a Mac; the GUI builds for the host desktop only; MIPS is not supported on the stable toolchain.)"
+DIST=dist
+mkdir -p "$DIST"
+stage=$(mktemp -d "$DIST/.mirage-build.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+if ! command -v docker >/dev/null 2>&1; then
+  export CROSS_CONTAINER_ENGINE="${CROSS_CONTAINER_ENGINE:-podman}"
+fi
+
+TARGETS=(
+  "x86_64-unknown-linux-musl        both    cross"
+  "aarch64-unknown-linux-musl       both    cross"
+  "armv7-unknown-linux-musleabihf   both    cross"
+  "x86_64-pc-windows-gnu            client  cross"
+  "x86_64-apple-darwin              client  cargo"
+  "aarch64-apple-darwin             client  cargo"
+)
+host=$(rustc -vV | sed -n 's/^host: //p')
+host=${host%$'\r'}
+[[ -n "$host" ]] || { echo "Cannot identify rustc host" >&2; exit 1; }
+case "$host" in
+  *-linux-gnu*|*-apple-darwin|*-windows-*) TARGETS+=("$host gui cargo") ;;
+  *) echo "SKIP desktop GUI - unsupported host $host" ;;
+esac
+
+bundle_wintun() {
+  local target=$1 out=$2 arch
+  local sha=07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+  local zip="$stage/wintun.zip"
+  local -a digest=(sha256sum)
+  case "$target" in
+    x86_64-*) arch=amd64 ;;
+    aarch64-*) arch=arm64 ;;
+    i686-*) arch=x86 ;;
+    *) echo "Unknown Wintun architecture for $target" >&2; return 1 ;;
+  esac
+  if ! command -v sha256sum >/dev/null 2>&1; then digest=(shasum -a 256); fi
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
+    https://www.wintun.net/builds/wintun-0.14.1.zip -o "$zip" || return 1
+  echo "$sha  $zip" | "${digest[@]}" -c - || return 1
+  unzip -p "$zip" "wintun/bin/$arch/wintun.dll" > "$out/wintun.dll" || return 1
+  [[ -s "$out/wintun.dll" ]]
+}
+
+build_target() {
+  local target=$1 role=$2 builder=$3
+  local base="mirage-$VERSION-$target" ext="" suffix=tar.gz bin
+  local src="${CARGO_TARGET_DIR:-target}/$target/release"
+  local -a bins=(mirage-client)
+  local -a args=(build --release --locked --target "$target" -p mirage-client)
+  case "$role" in
+    both)
+      args+=(-p mirage-bridge)
+      bins+=(mirage-bridge mirage-keygen mirage-publish mirage-setup)
+      ;;
+    gui)
+      args+=(-p mirage-client-gui)
+      bins+=(mirage-client-gui)
+      base+="-gui"
+      ;;
+  esac
+  if [[ -n "${CLIENT_FEATURES:-}" && "$CLIENT_FEATURES" != tun ]]; then
+    args+=(--features "$CLIENT_FEATURES")
+  fi
+  for bin in "${bins[@]}"; do args+=(--bin "$bin"); done
+  if [[ "$builder" == cargo && "$target" != "$host" ]]; then
+    rustup target add "$target" || return 1
+  fi
+  "$builder" "${args[@]}" || return 1
+
+  local out="$stage/$base"
+  mkdir "$out" || return 1
+  if [[ "$target" == *-windows-* ]]; then ext=.exe; suffix=zip; fi
+  for bin in "${bins[@]}"; do
+    if [[ ! -f "$src/$bin$ext" || ! -s "$src/$bin$ext" ]]; then
+      echo "Missing or empty binary: $src/$bin$ext" >&2
+      return 1
+    fi
+    cp "$src/$bin$ext" "$out/" || return 1
+  done
+  if [[ "$suffix" == zip ]]; then
+    bundle_wintun "$target" "$out" || return 1
+    (cd "$stage" && zip -qr "$base.zip" "$base") || return 1
+  else
+    tar -czf "$stage/$base.tar.gz" -C "$stage" "$base" || return 1
+  fi
+  [[ -s "$stage/$base.$suffix" ]] || return 1
+  mv -f "$stage/$base.$suffix" "$DIST/" || return 1
+  echo "   -> $DIST/$base.$suffix"
+}
+
+built=0
+failed=0
+for row in "${TARGETS[@]}"; do
+  read -r target role builder <<<"$row"
+  if [[ "$target" == *-apple-darwin && "$host" != *-apple-darwin ]]; then
+    echo "SKIP $target - Apple targets build only on macOS"
+    continue
+  fi
+  if ! command -v "$builder" >/dev/null 2>&1; then
+    echo "SKIP $target - '$builder' not found"
+    continue
+  fi
+  echo "==> building $target ($role)"
+  if build_target "$target" "$role" "$builder"; then
+    built=$((built + 1))
+  else
+    echo "FAILED $target ($role) - no new archive published" >&2
+    failed=$((failed + 1))
+  fi
+done
+
+echo "Published $built archive(s) in ./$DIST/; $failed build(s) failed."
+if (( failed || !built )); then exit 1; fi

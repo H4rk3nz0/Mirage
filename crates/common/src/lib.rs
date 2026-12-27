@@ -6,6 +6,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod cli;
+pub mod config_check;
+pub mod management;
 pub mod process_hardening;
 pub mod proteus_switch;
 pub mod replay_nonce;

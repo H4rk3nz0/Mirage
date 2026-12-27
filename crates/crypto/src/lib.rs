@@ -1,8 +1,9 @@
 //! Cryptographic primitives used across Mirage.
 //!
-//! This crate wraps audited upstream primitives. **It does not implement any
-//! cryptography from scratch.** If you are adding a primitive, either find an
-//! audited crate or don't add it. This is a non-negotiable.
+//! Use established provider APIs. Do not implement cryptographic primitives
+//! here. Require independent review before promoting new providers into
+//! production builds. The optional experimental signing provider is excluded
+//! from default builds and has not received an independent audit.
 //!
 //! # Re-exports
 //!
@@ -18,8 +19,9 @@
 //!
 //! # Hybrid KEM rationale
 //!
-//! Spec §3 assumption 2: PQ lead time. Every key agreement combines X25519 and
-//! ML-KEM-768 so that an adversary must break both to compromise a session.
+//! The v1 session authenticates ML-KEM-768 messages inside Noise XX. Its
+//! transcript binding and frame key schedule live in mirage-session.
+//! Discovery and capability credentials continue to use Ed25519.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -40,15 +42,10 @@ pub use zeroize;
 
 pub mod dvs;
 pub mod hybrid_kem;
+pub mod signing;
 
-/// Hybrid KEM: classical X25519 plus post-quantum ML-KEM-768.
-///
-/// The combined shared secret is `BLAKE3(x25519_ss || mlkem_ss)`. Breaking
-/// either primitive alone is insufficient to compromise a session.
-///
-/// Concrete implementation lives in `mirage-session` handshake machinery; this
-/// trait documents the contract. Implementations MUST zeroize decapsulation
-/// keys and shared secrets on drop.
+/// Generic provider interface retained for source compatibility. The v1
+/// session uses the concrete ML-KEM adapter and the Noise state machine.
 pub trait HybridKem {
     /// Encapsulation key (public, sent to peer).
     type EncapsulationKey;

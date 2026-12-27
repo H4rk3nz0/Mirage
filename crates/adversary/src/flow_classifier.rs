@@ -69,7 +69,7 @@ impl FlowTrace {
 /// Number of scalar features extracted per flow.
 const N_FEATURES: usize = 14;
 
-/// Human-readable feature names, index-aligned with [`features`].
+/// Human-readable feature names, index-aligned with `features`.
 ///
 /// The last three are **sequential** (order-dependent) features: unlike the
 /// marginal features above them (which an i.i.d. size draw from the right CDF

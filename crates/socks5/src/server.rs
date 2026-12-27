@@ -422,7 +422,7 @@ where
 /// the SOCKS5 reply code ([`REP_HOST_UNREACHABLE`], [`REP_NOT_ALLOWED`], ...)
 /// describing the failure.
 ///
-/// Stream-free so both the classic SOCKS reply path ([`connect_to_target`]) and
+/// Stream-free so both the classic SOCKS reply path (`connect_to_target`) and
 /// the mux path (one stream per `MuxTarget`, no SOCKS bytes on the wire) share
 /// one resolver/policy/dial implementation. The DNS lookup is bounded by
 /// `connect_timeout` so a slow/hung resolver cannot stall the caller unbounded.

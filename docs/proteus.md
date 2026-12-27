@@ -34,26 +34,22 @@ matched real traffic, including long sessions and repeated users. See
 [Proteus 2.0](proteus-2.0.md) and the
 [cover-native proposal](cover-native-proposal.md) for the remaining gaps.
 
-This is why `proteus = true` resolves to `replay` and not to one of the generative classes.
-The `video` and `browse` generative modes remain accepted for compatibility and are the
-weaker option; the docs should not steer anyone toward them.
+`proteus = true` selects `replay`. Mirage still accepts the weaker
+`video` and `browse` generative modes for compatibility.
 
 ## How a session actually gets shaped
 
-End to end, with no hand-waving about where the traffic comes from.
-
-**1. Somebody records real traffic.** The recorder opens its own TLS connection to a real
-site and reads the wire envelope off the cleartext 5-byte TLS record headers - the same
-signal a DPI box sees. It writes `(time, size, direction)` triples to a CSV. Nothing is
-simulated; these are the sizes and gaps a real session actually produced.
+**1. The recorder captures a live session.** It opens its own TLS connection
+to a site and reads the cleartext 5-byte TLS record headers visible to a
+DPI system. It writes the observed `(time, size, direction)` triples to a CSV.
 
 **2. The traces form a library**, one directory per class: `<lib>/browse/`, `<lib>/video/`.
 
-**3. A session picks a chain from it.** Both endpoints derive the same per-session seed
-from their handshake, then use it to select and shuffle several traces into one schedule.
-Several, not one, to reduce immediate repetition within a session. A finite library
-can still repeat clips and chain boundaries across sessions. Because the seed is
-shared, both ends select the *same* chain.
+**3. Both endpoints select the same chain.** They derive a shared
+per-session seed from the handshake and use it to select and shuffle
+several traces into one schedule. Combining traces reduces immediate
+repetition within a session. A finite library can still repeat clips and
+chain boundaries across sessions.
 
 **4. The pacer emits one record per schedule token**, at the captured time, padded to the
 captured size, filling with the user's data when there is any and with padding when there
@@ -84,11 +80,10 @@ no total bytes, only which record went where - scored **0.699** separability
 against a 0.544 control, with size-marginal features winning. Any demand-following
 rate leaks the same way, more crudely.
 
-What DOES scale the bill is connected time. Cover only flows while a session is
-open, so the cost is `rate x session-hours`, not `rate x 24` unless clients stay
-connected around the clock. Shortening sessions is the one honest lever - though
-carrier lifetime is itself part of the cover, so churning connections to save
-bandwidth trades one observable for another.
+Cover flows only while a session is open. Daily bandwidth use is
+`rate x session-hours`, reaching `rate x 24` for a continuously connected
+client. Shorter sessions reduce bandwidth use, but changing connection
+lifetimes also changes an observable feature of the traffic.
 
 ## Which carriers actually wear it
 
@@ -435,6 +430,11 @@ different one** - never by making a cheaper-looking flow.
 
 ```json
 { "proteus_max_gb_day": 6.0 }
+```
+
+To remove the daily limit, use this setting instead.
+
+```json
 { "proteus_max_gb_day": "unlimited" }
 ```
 
@@ -470,10 +470,10 @@ distribution of selected flows. Even if each capture is genuine, selecting a
 narrow subset or repeating a finite pool can be detectable across sessions;
 the real-user comparison must include this selection policy.
 
-The honest caveat: an adversary who knew you only ever wear sub-2 GB/day flows learns
-something from that fact. It is weak - plenty of real users are on metered links and never
-stream - and it buys a tunnel that people on expensive data can afford to leave on, which
-is worth more than the margin it concedes.
+Consistently using flows below 2 GB/day gives an observer some information.
+This may be a weak signal because many people on metered links also avoid
+streaming. The lower budget makes continuous use more affordable on those
+links.
 
 ## Dwell, and why the browse capture changed twice
 
@@ -748,17 +748,18 @@ Repetition or another cross-window artifact can also make a joint detector much
 stronger. `flow_classifier::measure_aggregated` measures a curve for the recorded
 sample; independent account histories are needed for an operational estimate.
 
-Three things make the measurement honest rather than alarming:
+Three checks affect how to interpret the pooled results.
 
-- **Read EXCESS, not accuracy.** Pooling divides the sample count, and the estimator's floor
-  RISES as samples fall, so raw accuracy climbs for two unrelated reasons. Only the margin
-  over each level's own floor separates real accumulation from a noisier estimator.
-- **Keep enough groups.** Pooling 16 windows out of 122 leaves 7 groups, and at 7 groups the
-  measurement is worthless - measured, a control scored a LARGER pooled excess (+0.176) than
-  the active run beside it (+0.074). Re-window smaller so pooling still leaves tens of
-  groups; the same captures at a 60-record window give 536 windows and 33 groups at N=16.
-- **Run the null test at every pooling level, not just per window.** A confound that is
-  invisible per window can be amplified by pooling exactly the way real signal is.
+- **Measure excess above each level's floor.** Pooling reduces the sample
+  count, which raises the estimator's floor. Raw accuracy can increase
+  because of noise as well as signal accumulation.
+- **Keep enough groups.** Pooling 122 windows in sets of 16 leaves only 7
+  groups. At that size, the control's pooled excess (+0.176) exceeded the
+  active run's (+0.074). Use smaller windows to retain tens of groups.
+  With 60-record windows the same captures yield 536 windows and 33
+  groups at N=16.
+- **Run the null test at every pooling level.** Pooling can amplify a
+  confound that is invisible in individual windows.
 
 Measured on a matched pair at a 60-record window, downstream, excess over each level's own
 floor:
@@ -1164,14 +1165,13 @@ same band (lean 9-13 KB/s, balanced 13-21 KB/s). There is no faster carrier to s
 and an earlier claim in this repo's history that WebSocket ran 3.4x slower than Reality was
 an artefact of comparing two single samples from a 14x-spread distribution.
 
-**Balanced buys less than it costs.** 2.4x the bandwidth returns about 1.6x the median
-(11.2 -> 17.8 KB/s). What it does buy more honestly is the FLOOR: the worst case roughly
-doubles, 4.4 -> 8.2 KB/s, so the painful moments hurt half as much. That, not the median, is
-the case for it.
+**Balanced** used 2.4x the bandwidth and increased median throughput
+by about 1.6x (11.2 -> 17.8 KB/s).
+The lowest measured throughput nearly doubled (4.4 -> 8.2 KB/s).
 
-**So be clear about what this is - and what it is not.** At the default budget Proteus is a
-low-bandwidth covert channel: messaging, text, light browsing, a two-to-three order of
-magnitude reduction on a fast domestic line.
+At the default budget, Proteus provides a low-bandwidth covert channel for
+messaging, text and light browsing. On a fast domestic line, this represents
+a reduction in throughput of two to three orders of magnitude.
 
 It is not *inherently* low-bandwidth, and the distinction matters. Throughput and cover
 cost are the same number, so the ceiling moves with the budget - there is no separate

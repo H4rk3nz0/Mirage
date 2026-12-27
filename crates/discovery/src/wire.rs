@@ -29,7 +29,7 @@ pub const ANNOUNCEMENT_VERSION_V0_1: u8 = 0x01;
 ///
 /// Wire layout matches v0.1 up through `primary_endpoint`, then
 /// adds `extras_count: u8` (0..=15) followed by `extras_count`
-/// additional endpoints encoded via [`Endpoint::encode`]. Signature
+/// additional endpoints encoded via `Endpoint::encode`. Signature
 /// covers the entire prefix including extras.
 ///
 /// v0.1 parsers reject this version with "unsupported version";
@@ -121,6 +121,36 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
+    /// Parse a dialable IP or DNS destination without resolving it. Invites
+    /// cannot represent an IPv6 scope ID or a terminal DNS root dot.
+    pub fn parse_destination(value: &str) -> Result<Self, DiscoveryError> {
+        use std::net::SocketAddr;
+        let invalid = || DiscoveryError::Wire("expected a destination host and nonzero port");
+        if !mirage_common::cli::valid_destination(value) {
+            return Err(invalid());
+        }
+        match value.parse::<SocketAddr>() {
+            Ok(SocketAddr::V4(addr)) => Ok(Self::Ipv4 {
+                addr: addr.ip().octets(),
+                port: addr.port(),
+            }),
+            Ok(SocketAddr::V6(addr)) if addr.scope_id() == 0 => Ok(Self::Ipv6 {
+                addr: addr.ip().octets(),
+                port: addr.port(),
+            }),
+            Ok(_) => Err(invalid()),
+            Err(_) => {
+                let (name, port) = value.rsplit_once(':').ok_or_else(invalid)?;
+                let domain = name.strip_suffix('.').unwrap_or(name);
+                validate_hostname(domain.as_bytes())?;
+                Ok(Self::Domain {
+                    domain: domain.to_owned(),
+                    port: port.parse().map_err(|_| invalid())?,
+                })
+            }
+        }
+    }
+
     /// Wire-format length of this endpoint including the 1-byte kind tag.
     pub fn wire_len(&self) -> usize {
         1 + match self {
@@ -213,7 +243,6 @@ impl Endpoint {
                 // without spamming.
                 tracing::warn!(
                     target: "mirage_discovery::deprecation",
-                    domain = %domain,
                     "announcement uses DEPRECATED domain endpoint; \
                      prefer IP/onion endpoints + multi-endpoint extension"
                 );
@@ -291,9 +320,7 @@ pub mod transport_caps {
     /// REALITY-v2 transport (TLS 1.3 carrier with auth-probe in
     /// `session_id`). Spec §04.
     pub const REALITY_V2: u32 = 1 << 0;
-    /// QUIC-MASQUE transport (HTTP/3 CONNECT-UDP / CONNECT-IP via
-    /// a CDN-fronted endpoint). Wire format scaffolded in v0.1t;
-    /// real `quinn` integration is v0.2.
+    /// The HTTP/3 carrier (`h3_enabled`). The historical bit name is retained.
     pub const QUIC_MASQUE: u32 = 1 << 1;
     /// WebRTC data channel (v0.2).
     pub const WEBRTC: u32 = 1 << 2;
@@ -357,13 +384,11 @@ pub mod transport_caps {
         | HLS
         | PROTEUS_REQUIRED;
 
-    /// Stable transport names, in bit order. Indexes match the
-    /// per-bit `1 << k` shift exactly so a bitfield can be mapped
-    /// to names via [`names_for_caps`].
-    ///
-    /// Names match `mirage_transport::ClientTransport::name`
-    /// return values so [`mirage_router::BridgeCandidate.transports`]
-    /// can be populated directly from a parsed announcement.
+    /// Capability bits for selectable carriers. Keep all assigned bits in
+    /// MASK_DEFINED for decoding, including retired values and requirements.
+    pub const MASK_CARRIERS: u32 = crate::protocol::carrier_mask();
+
+    /// Canonical announcement name. A daemon's local diagnostic label can differ.
     pub const NAME_REALITY_V2: &str = "reality-v2";
     /// See [`NAME_REALITY_V2`].
     pub const NAME_QUIC_MASQUE: &str = "quic-masque";
@@ -390,52 +415,10 @@ pub mod transport_caps {
     /// See [`NAME_REALITY_V2`].
     pub const NAME_HLS: &str = "hls";
 
-    /// Convert a `transport_caps` bitfield to a list of stable
-    /// transport names. Order matches bit order; unknown bits are
-    /// silently dropped (so a future bit added in a newer
-    /// announcement won't crash an older parser).
+    /// Selectable carrier names in bit order. Orthogonal feature bits,
+    /// requirements, retired assignments and unknown bits cannot form a route.
     pub fn names_for_caps(caps: u32) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        if caps & REALITY_V2 != 0 {
-            out.push(NAME_REALITY_V2);
-        }
-        if caps & QUIC_MASQUE != 0 {
-            out.push(NAME_QUIC_MASQUE);
-        }
-        if caps & WEBRTC != 0 {
-            out.push(NAME_WEBRTC);
-        }
-        if caps & SHADOWSOCKS_2022 != 0 {
-            out.push(NAME_SHADOWSOCKS_2022);
-        }
-        if caps & DOH_TUNNEL != 0 {
-            out.push(NAME_DOH_TUNNEL);
-        }
-        if caps & OBFS_TCP != 0 {
-            out.push(NAME_OBFS_TCP);
-        }
-        if caps & OBFS4 != 0 {
-            out.push(NAME_OBFS4);
-        }
-        if caps & WS_TUNNEL != 0 {
-            out.push(NAME_WS_TUNNEL);
-        }
-        if caps & HYSTERIA2 != 0 {
-            out.push(NAME_HYSTERIA2);
-        }
-        if caps & VLESS != 0 {
-            out.push(NAME_VLESS);
-        }
-        if caps & MEEK != 0 {
-            out.push(NAME_MEEK);
-        }
-        if caps & CIRCUIT_RELAY != 0 {
-            out.push(NAME_CIRCUIT_RELAY);
-        }
-        if caps & HLS != 0 {
-            out.push(NAME_HLS);
-        }
-        out
+        crate::protocol::carrier_names(caps)
     }
 }
 
@@ -810,6 +793,27 @@ mod tests {
     }
     fn fixed_x25519_pk() -> [u8; 32] {
         [0x22u8; 32]
+    }
+
+    #[test]
+    fn invite_destinations_roundtrip_without_resolution() {
+        for address in ["192.0.2.1:443", "[2001:db8::1]:443", "label.example.:443"] {
+            let ep = Endpoint::parse_destination(address).unwrap();
+            let mut buf = Vec::new();
+            ep.encode(&mut buf);
+            assert_eq!(Endpoint::decode(&buf).unwrap(), (ep, buf.len()));
+        }
+        for address in [
+            "0.0.0.0:443",
+            "[::]:443",
+            "[fe80::1%3]:443",
+            "host:0",
+            "-bad:443",
+            "a..b:80",
+            "bad/path:443",
+        ] {
+            assert!(Endpoint::parse_destination(address).is_err());
+        }
     }
 
     #[test]

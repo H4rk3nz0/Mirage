@@ -1,6 +1,6 @@
 //! Bridge-side replay-probe set for REALITY-v2.
 //!
-//! Distinct from [`mirage_discovery::replay::ReplaySet`]:
+//! Distinct from `mirage_discovery::replay::ReplaySet`:
 //! - Discovery `ReplaySet` stores 32-byte `token_id` values (single-use
 //!   capability tokens, validity hours to days).
 //! - This `ReplayProbeSet` stores `(nonce, timestamp)` pairs from TLS

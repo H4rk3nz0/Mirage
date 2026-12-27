@@ -70,7 +70,9 @@ use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 
 use crate::error::RealityError;
 use crate::probe::{build_probe, verify_probe, BridgeProbeInputs, ClientProbeInputs, NONCE_LEN};
-use crate::record::{unwrap_app_data, wrap_app_data, MAX_INNER_PAYLOAD, RECORD_HEADER_LEN};
+use crate::record::{
+    append_app_data, unwrap_app_data, wrap_app_data, MAX_INNER_PAYLOAD, RECORD_HEADER_LEN,
+};
 use crate::record_cipher::RecordCipher;
 use crate::replay::ReplayProbeSet;
 use crate::tls_cert::build_self_signed_ecdsa_p256;
@@ -185,7 +187,7 @@ pub struct ClientCarrierInputs<'a> {
     /// destination's, whose private key the bridge doesn't hold;
     /// the operator publishes the bridge's TLS-signing pubkey in
     /// the invite (see
-    /// [`mirage_discovery::invite::MasterInvite::tls_cert_verify_pk`]),
+    /// `mirage_discovery::invite::MasterInvite::tls_cert_verify_pk`),
     /// and the caller threads it here. `None` (default) falls
     /// back to v0.1c behavior (use cert's SPKI). The pubkey is a
     /// compressed SEC1 P-256 point (33 bytes).
@@ -458,25 +460,30 @@ where
     transcript.update(&sh_bytes[RECORD_HEADER_LEN..]);
     let th_ch_sh = transcript.snapshot();
 
-    let x25519_ss = x25519_shared(&eph_sk, &parts.x25519_key_share)?;
+    let x25519_ss = Zeroizing::new(x25519_shared(&eph_sk, &parts.x25519_key_share)?);
     // If the bridge selected the hybrid group, decapsulate its ML-KEM ciphertext
     // with our retained decapsulation key and combine per X25519MLKEM768:
     // `ML-KEM ss || X25519 ss` (64 B). Else plain X25519 (32 B).
-    let ecdh: Vec<u8> = match &parts.mlkem_ct {
+    let ecdh = match &parts.mlkem_ct {
         Some(ct) => {
             let ss_mlkem = mlkem_dk.decapsulate(ct);
-            let mut combined = Vec::with_capacity(ss_mlkem.len() + x25519_ss.len());
-            combined.extend_from_slice(&ss_mlkem);
-            combined.extend_from_slice(&x25519_ss);
+            let mut combined = Zeroizing::new(Vec::with_capacity(
+                ss_mlkem.as_bytes().len() + x25519_ss.len(),
+            ));
+            combined.extend_from_slice(ss_mlkem.as_bytes());
+            combined.extend_from_slice(&x25519_ss[..]);
             combined
         }
-        None => x25519_ss.to_vec(),
+        None => Zeroizing::new(x25519_ss.to_vec()),
     };
+    drop(mlkem_dk);
     // The record AEAD is whichever suite the bridge selected in its
     // ServerHello - AES-128-GCM (what a real CDN picks for Chrome) or ChaCha20.
     let record_cipher = RecordCipher::from_cipher_suite(parts.cipher_suite);
     let early = early_secret_no_psk();
     let hs = handshake_secret(&early, &ecdh);
+    drop(ecdh);
+    drop(x25519_ss);
     let chs = handshake_traffic_secret(&hs, "c hs traffic", &th_ch_sh);
     let shs = handshake_traffic_secret(&hs, "s hs traffic", &th_ch_sh);
     let (chs_key, chs_iv) = record_cipher.traffic_keys(&chs);
@@ -984,7 +991,7 @@ async fn read_encrypted_handshake_record<S: AsyncRead + Unpin>(
 /// - On pass: drop the cover stream (close on drop), send
 ///   ServerHello.
 /// - On fail: hand the connected cover to
-///   [`forward_to_cover_with_stream`] - skip its internal
+///   `forward_to_cover_with_stream` - skip its internal
 ///   connect.
 ///
 /// Result: both paths take `max(auth_verify_time,
@@ -1334,23 +1341,28 @@ where
     transcript.update(&sh_bytes[RECORD_HEADER_LEN..]);
     let th_ch_sh = transcript.snapshot();
 
-    let x25519_ss = x25519_shared(&bridge_eph_sk, &parsed.x25519_key_share)?;
+    let x25519_ss = Zeroizing::new(x25519_shared(&bridge_eph_sk, &parsed.x25519_key_share)?);
     // (EC)DHE input: for the hybrid group, the X25519MLKEM768 combiner is
     // `ML-KEM ss || X25519 ss` (64 B); for plain X25519 it is the 32-B DH.
-    let ecdh: Vec<u8> = match &mlkem {
+    let ecdh = match &mlkem {
         Some((_, ss_mlkem)) => {
-            let mut combined = Vec::with_capacity(ss_mlkem.len() + x25519_ss.len());
-            combined.extend_from_slice(ss_mlkem);
-            combined.extend_from_slice(&x25519_ss);
+            let mut combined = Zeroizing::new(Vec::with_capacity(
+                ss_mlkem.as_bytes().len() + x25519_ss.len(),
+            ));
+            combined.extend_from_slice(ss_mlkem.as_bytes());
+            combined.extend_from_slice(&x25519_ss[..]);
             combined
         }
-        None => x25519_ss.to_vec(),
+        None => Zeroizing::new(x25519_ss.to_vec()),
     };
+    drop(mlkem);
     // Record AEAD = the suite we advertised in the ServerHello (the client's
     // top-preferred that we support, typically AES-128-GCM for Chrome).
     let record_cipher = RecordCipher::from_cipher_suite(cipher_suite);
     let early = early_secret_no_psk();
     let hs = handshake_secret(&early, &ecdh);
+    drop(ecdh);
+    drop(x25519_ss);
     let chs = handshake_traffic_secret(&hs, "c hs traffic", &th_ch_sh);
     let shs = handshake_traffic_secret(&hs, "s hs traffic", &th_ch_sh);
     let (chs_key, chs_iv) = record_cipher.traffic_keys(&chs);
@@ -1665,7 +1677,11 @@ fn to_io(e: impl std::fmt::Display) -> io::Error {
 pub struct RealityStream<S> {
     inner: S,
     rx: RxState,
-    tx: TxState,
+    /// Ciphertext scratch, reused across reads. The header bounds its length.
+    rx_wire: Vec<u8>,
+    /// Current encoded write batch. Retain its allocation after draining it.
+    tx_wire: Vec<u8>,
+    tx_off: usize,
     /// v0.1b+: AEAD traffic keys. When present, outgoing payloads
     /// are encrypted into TLS record ciphertext; incoming record
     /// payloads are decrypted before being served to the caller.
@@ -1698,18 +1714,9 @@ enum RxState {
         buf: [u8; RECORD_HEADER_LEN],
     },
     /// Collecting the body bytes.
-    Body { wire: Vec<u8>, remaining: usize },
+    Body { remaining: usize },
     /// Plaintext payload ready to serve.
     Payload { buf: Vec<u8>, off: usize },
-}
-
-enum TxState {
-    Idle,
-    /// Draining a record already wrapped into `wire`.
-    Draining {
-        wire: Vec<u8>,
-        off: usize,
-    },
 }
 
 impl<S> RealityStream<S> {
@@ -1729,7 +1736,9 @@ impl<S> RealityStream<S> {
                 got: 0,
                 buf: [0u8; RECORD_HEADER_LEN],
             },
-            tx: TxState::Idle,
+            rx_wire: Vec::new(),
+            tx_wire: Vec::new(),
+            tx_off: 0,
             keys: Some(keys),
             // Shape the data phase to a calibrated record-size distribution (i.i.d.
             // draws from a browser-HTTPS marginal).
@@ -1857,18 +1866,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RealityStream<S> {
                                         "reality: record length out of range",
                                     )));
                                 }
-                                let mut wire = Vec::with_capacity(RECORD_HEADER_LEN + body_len);
-                                wire.extend_from_slice(hbuf);
+                                let wire = &mut this.rx_wire;
                                 wire.resize(RECORD_HEADER_LEN + body_len, 0);
+                                wire[..RECORD_HEADER_LEN].copy_from_slice(hbuf);
                                 this.rx = RxState::Body {
-                                    wire,
                                     remaining: body_len,
                                 };
                             }
                         }
                     }
                 }
-                RxState::Body { wire, remaining } => {
+                RxState::Body { remaining } => {
+                    let wire = &mut this.rx_wire;
                     let total = wire.len();
                     let start = total - *remaining;
                     let mut tmp = ReadBuf::new(&mut wire[start..]);
@@ -1885,9 +1894,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RealityStream<S> {
                             }
                             *remaining -= n;
                             if *remaining == 0 {
-                                let w = std::mem::take(wire);
-                                let ciphertext = match unwrap_app_data(&w) {
-                                    Ok(Some(u)) => u.payload.to_vec(),
+                                let ciphertext = match unwrap_app_data(wire) {
+                                    Ok(Some(u)) => u.payload,
                                     Ok(None) => {
                                         return Poll::Ready(Err(io::Error::new(
                                             io::ErrorKind::InvalidData,
@@ -1916,7 +1924,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RealityStream<S> {
                                             k.recv.key.as_ref(),
                                             &nonce,
                                             &[],
-                                            &ciphertext,
+                                            ciphertext,
                                         ) {
                                             Ok(p) => p,
                                             Err(_) => {
@@ -1927,7 +1935,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RealityStream<S> {
                                             }
                                         }
                                     }
-                                    None => ciphertext,
+                                    None => ciphertext.to_vec(),
                                 };
                                 this.rx = RxState::Payload {
                                     buf: payload,
@@ -1942,40 +1950,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RealityStream<S> {
     }
 }
 
+impl<S: AsyncWrite + Unpin> RealityStream<S> {
+    /// Preserve the exact offset across partial writes, flush and shutdown.
+    fn poll_drain_records(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.tx_off < self.tx_wire.len() {
+            let remaining = &self.tx_wire[self.tx_off..];
+            let n = std::task::ready!(Pin::new(&mut self.inner).poll_write(cx, remaining))?;
+            if n == 0 {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "reality: inner stream accepted 0 bytes",
+                )));
+            }
+            self.tx_off += n;
+        }
+        self.tx_off = 0;
+        self.tx_wire.clear();
+        // Don't keep an unusually large split batch resident for the whole session.
+        if self.tx_wire.capacity() > 2 * (MAX_INNER_PAYLOAD + RECORD_HEADER_LEN) {
+            self.tx_wire = Vec::new();
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RealityStream<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        // Drain any in-flight record first so backpressure is
-        // applied before accepting more plaintext.
-        loop {
-            let this = &mut *self;
-            match &mut this.tx {
-                TxState::Idle => break,
-                TxState::Draining { wire, off } => {
-                    let remaining = &wire[*off..];
-                    match Pin::new(&mut this.inner).poll_write(cx, remaining) {
-                        Poll::Pending => return Poll::Pending,
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Ready(Ok(0)) => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "reality: inner stream accepted 0 bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            *off += n;
-                            if *off == wire.len() {
-                                this.tx = TxState::Idle;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        std::task::ready!(self.poll_drain_records(cx))?;
 
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
@@ -2005,30 +2010,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RealityStream<S> {
         //   from the record-size distribution, so the data-phase histogram
         //   resembles a real browser<->CDN flow rather than a 1:1 frame map.
         //
-        // All records are concatenated into ONE Draining `wire` so the existing
-        // backpressure-safe drain (returns Ok(take) even on a partial inner
-        // write) is unchanged.
+        // The common single-record case needs no heap-allocated split plan.
+        let split;
         let sublens = if self.passthrough || take == plaintext_cap {
-            // Passthrough (shaper-v2): the pacer above already sized this write to a
-            // cover-envelope token, so emit it as ONE record and don't re-split.
-            vec![take]
+            std::slice::from_ref(&take)
         } else {
-            match self.shaper.split_plan(take) {
+            split = match self.shaper.split_plan(take) {
                 Ok(plan) => plan,
                 Err(_) => {
                     return Poll::Ready(Err(io::Error::other(
                         "reality: record-shaping entropy unavailable",
                     )));
                 }
-            }
+            };
+            split.as_slice()
         };
-        let mut wire: Vec<u8> =
-            Vec::with_capacity(take + sublens.len() * (RECORD_HEADER_LEN + AEAD_TAG_LEN));
+        // Publish the batch only after all of its records were encoded.
+        let mut wire = std::mem::take(&mut self.tx_wire);
+        wire.reserve(take + sublens.len() * (RECORD_HEADER_LEN + AEAD_TAG_LEN));
         let mut seg_off = 0usize;
-        for &sublen in &sublens {
+        for &sublen in sublens {
             let slice = &buf[seg_off..seg_off + sublen];
             seg_off += sublen;
-            let record = match &mut self.keys {
+            let encoded = match &mut self.keys {
                 Some(k) => {
                     let nonce = match k.send.next_nonce() {
                         Ok(n) => n,
@@ -2046,81 +2050,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RealityStream<S> {
                             )));
                         }
                     };
-                    match wrap_app_data(&ct) {
-                        Ok(w) => w,
-                        Err(e) => {
-                            return Poll::Ready(Err(io::Error::other(format!(
-                                "reality: wrap: {e}"
-                            ))));
-                        }
-                    }
+                    append_app_data(&mut wire, &ct)
                 }
-                None => match wrap_app_data(slice) {
-                    Ok(w) => w,
-                    Err(e) => {
-                        return Poll::Ready(Err(io::Error::other(format!("reality: wrap: {e}"))));
-                    }
-                },
+                None => append_app_data(&mut wire, slice),
             };
-            wire.extend_from_slice(&record);
-        }
-        self.tx = TxState::Draining { wire, off: 0 };
-
-        // Make best-effort progress on the drain within this call.
-        loop {
-            let this = &mut *self;
-            match &mut this.tx {
-                TxState::Idle => return Poll::Ready(Ok(take)),
-                TxState::Draining { wire, off } => {
-                    let remaining = &wire[*off..];
-                    match Pin::new(&mut this.inner).poll_write(cx, remaining) {
-                        Poll::Pending => return Poll::Ready(Ok(take)),
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Ready(Ok(0)) => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "reality: inner stream accepted 0 bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            *off += n;
-                            if *off == wire.len() {
-                                this.tx = TxState::Idle;
-                                return Poll::Ready(Ok(take));
-                            }
-                        }
-                    }
-                }
+            if let Err(e) = encoded {
+                return Poll::Ready(Err(io::Error::other(format!("reality: wrap: {e}"))));
             }
+        }
+        self.tx_wire = wire;
+        // Queued ciphertext already owns this plaintext, even on Pending.
+        match self.poll_drain_records(cx) {
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) | Poll::Pending => Poll::Ready(Ok(take)),
         }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        loop {
-            let this = &mut *self;
-            match &mut this.tx {
-                TxState::Idle => break,
-                TxState::Draining { wire, off } => {
-                    let remaining = &wire[*off..];
-                    match Pin::new(&mut this.inner).poll_write(cx, remaining) {
-                        Poll::Pending => return Poll::Pending,
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Ready(Ok(0)) => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "reality: inner stream accepted 0 bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            *off += n;
-                            if *off == wire.len() {
-                                this.tx = TxState::Idle;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        std::task::ready!(self.poll_drain_records(cx))?;
         Pin::new(&mut self.inner).poll_flush(cx)
     }
 
@@ -2141,6 +2088,82 @@ mod tests {
     use super::*;
     use tokio::io::duplex;
     use tokio::net::TcpListener;
+
+    // Isolate encrypted carrier I/O from both the handshake and the pacing clock.
+    // Each call reproduces the pump's write + flush for one complete frame.
+    async fn passthrough_transfer(
+        cipher: RecordCipher,
+        wire_size: usize,
+        count: usize,
+        pipe_capacity: usize,
+    ) -> Duration {
+        let key = |byte| {
+            DirKeys::from_key_iv(
+                cipher,
+                Zeroizing::new(vec![byte; cipher.key_len()]),
+                [byte; AEAD_IV_LEN],
+            )
+        };
+        let endpoint = |inner, send, recv| {
+            let mut stream = RealityStream::with_keys(
+                inner,
+                TrafficKeys {
+                    send: key(send),
+                    recv: key(recv),
+                },
+            );
+            stream.set_passthrough(true);
+            stream
+        };
+        let (a, b) = duplex(pipe_capacity);
+        let mut tx = endpoint(a, 1, 2);
+        let mut rx = endpoint(b, 2, 1);
+        let size = wire_size - RECORD_HEADER_LEN - AEAD_TAG_LEN;
+        let source: Vec<_> = (0..251u8).cycle().take(size * count).collect();
+        let mut received = Vec::with_capacity(source.len() + 1);
+        let send = async {
+            for frame in source.chunks_exact(size) {
+                tx.write_all(frame).await?;
+                tx.flush().await?;
+            }
+            tx.shutdown().await
+        };
+        let start = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::try_join!(send, rx.read_to_end(&mut received))
+        })
+        .await
+        .expect("encrypted transfer stalled")
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert!(received == source, "carrier changed the transferred bytes");
+        assert_eq!(tx.keys.unwrap().send.seq, count as u64);
+        assert_eq!(rx.keys.unwrap().recv.seq, count as u64);
+        elapsed
+    }
+
+    #[tokio::test]
+    async fn encrypted_passthrough_preserves_records_on_short_writes() {
+        for cipher in [RecordCipher::ChaCha20Poly1305, RecordCipher::Aes128Gcm] {
+            passthrough_transfer(cipher, 128, 8, 3).await;
+            passthrough_transfer(cipher, 1460, 8, 997).await;
+            passthrough_transfer(cipher, MAX_INNER_PAYLOAD + RECORD_HEADER_LEN, 2, 997).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "offline encrypted carrier measurement, run with --release --ignored --nocapture"]
+    async fn measure_encrypted_passthrough() {
+        for cipher in [RecordCipher::ChaCha20Poly1305, RecordCipher::Aes128Gcm] {
+            for (size, count) in [(128, 32768), (1460, 8192), (16384, 1024)] {
+                let elapsed = passthrough_transfer(cipher, size, count, 65536).await;
+                println!(
+                    "cipher={cipher:?} wire_size={size} records={count} wall_us={}",
+                    elapsed.as_micros()
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn zero_cover_cap_allows_a_complete_forwarded_exchange() {
@@ -3013,6 +3036,8 @@ mod tests {
             // before closing. Dropping without it discards queued bytes (production
             // paths close via copy_bidirectional's shutdown, so this matches them).
             paced.shutdown().await.unwrap();
+            // Keep reading until the peer has also finished its half-close.
+            assert_eq!(paced.read(&mut [0; 1]).await.unwrap(), 0);
         });
 
         let bridge_fut = tokio::spawn(async move {
@@ -3050,6 +3075,7 @@ mod tests {
                     }
                     // Drain the last echo before dropping (see client note).
                     paced.shutdown().await.unwrap();
+                    assert_eq!(paced.read(&mut [0; 1]).await.unwrap(), 0);
                 }
                 AcceptOutcome::CoverServed { .. } => panic!("expected authenticated"),
             }

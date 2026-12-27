@@ -40,20 +40,24 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
 ```sh
 # 1. Build the staticlib for device + simulator.
-cargo build --release -p mirage-mobile-ffi --target aarch64-apple-ios
-cargo build --release -p mirage-mobile-ffi --target aarch64-apple-ios-sim
+cargo build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios
+cargo build --locked --release -p mirage-mobile-ffi --target aarch64-apple-ios-sim
 
 # 2. Assemble an XCFramework (add a lipo'd x86_64 sim slice too if you need it).
+mkdir -p target/ios-headers
+cp bindings/ios/mirage.h target/ios-headers/
 xcodebuild -create-xcframework \
   -library target/aarch64-apple-ios/release/libmirage_mobile_ffi.a \
-      -headers bindings/ios \
+      -headers target/ios-headers \
   -library target/aarch64-apple-ios-sim/release/libmirage_mobile_ffi.a \
-      -headers bindings/ios \
+      -headers target/ios-headers \
   -output Mirage.xcframework
+bash .github/scripts/check_mobile_artifact.sh ios Mirage.xcframework
 ```
 
-CI builds this on a macOS runner - see the `ios` job in
-[`.github/workflows/mobile.yml`](../.github/workflows/mobile.yml).
+The [mobile workflow](../.github/workflows/mobile.yml) and
+[release workflow](../.github/workflows/release.yml) check both slices on macOS.
+They compile the packaged header and verify the C exports in each library.
 
 ## Wire it into the extension
 

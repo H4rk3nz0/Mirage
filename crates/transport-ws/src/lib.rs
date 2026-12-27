@@ -39,9 +39,9 @@
 //!
 //! # Threat model fit
 //!
-//! - **T1 (signature DPI):** [ok] - traffic masquerades as WebSocket
+//! - **T1 (signature DPI):** `[ok]` - traffic masquerades as WebSocket
 //!   to a CDN; no protocol-specific Mirage signature.
-//! - **T2 (active prober):** [ok] - the `bridge_static_pk` is required
+//! - **T2 (active prober):** `[ok]` - the `bridge_static_pk` is required
 //!   to construct a valid MAC; a prober without it cannot auth.
 //!   The timestamp check prevents replay attacks.
 //! - **T3 (ML on flow shape):** partial - WebSocket framing adds
@@ -515,7 +515,7 @@ pub fn ws_auth_mac(
 /// Verify a WS auth frame (constant-time MAC check + timestamp window).
 ///
 /// Returns `true` only when the MAC matches and the timestamp is within
-/// +/-[`WS_TIMESTAMP_SKEW_SECS`] seconds of the current wall clock.
+/// +/-`WS_TIMESTAMP_SKEW_SECS` seconds of the current wall clock.
 #[must_use = "dropping the auth result silently accepts an unauthenticated client"]
 pub fn ws_auth_verify(
     bridge_static_pk: &[u8; 32],
@@ -569,7 +569,7 @@ pub fn ws_accept_header(client_key: &str) -> String {
 /// Steps performed:
 /// 1. Hand-build and send an HTTP/1.1 `GET <path> Upgrade: websocket` request
 ///    with a Chrome-exact header order/casing (the Mirage auth frame rides in
-///    `Sec-WebSocket-Protocol`; see [`ws_client_connect_inner`]).
+///    `Sec-WebSocket-Protocol`; see `ws_client_connect_inner`).
 /// 2. Read the `101 Switching Protocols` and verify `Sec-WebSocket-Accept`,
 ///    then adopt the raw upgraded socket as a client-role `WebSocketStream`.
 /// 3. Return a [`WsStream`] ready for bidirectional Mirage session bytes.

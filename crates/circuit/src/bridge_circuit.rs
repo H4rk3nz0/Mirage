@@ -55,7 +55,7 @@ pub struct BridgePolicy {
     /// Per-state timeouts for stuck Creating / Extending entries
     /// (the runtime never called record_*_complete).
     pub creating_timeout: Duration,
-    /// See [`creating_timeout`].
+    /// See [`Self::creating_timeout`].
     pub extending_timeout: Duration,
     /// Phase 2G+ (closes [RT-P2G-2]): timeout for in-flight EXTEND
     /// fragmentation. Once `CMD_EXTEND` arrives but the
@@ -402,7 +402,7 @@ pub enum BridgeAction {
     /// against `hs_msg3` with a `TokenVerifier`. On success it calls
     /// [`BridgeCircuitState::record_token_verified`] to unlock the circuit; on
     /// failure (bad/absent/replayed token) it tears the circuit down via
-    /// [`BridgeCircuitState::handle_destroy_from_prev`] / `DestroyPrevLink`.
+    /// `BridgeCircuitState::handle_destroy_from_prev` / `DestroyPrevLink`.
     ///
     /// This is the fix for the extended-hop authorization bypass: without it a
     /// client holding a token for the ENTRY bridge could extend to - and use -
@@ -742,8 +742,8 @@ impl BridgeCircuitState {
     /// Call when `TcpStreamDispatcher` delivers a `StreamEvent` (DATA or
     /// END) for a circuit operating in exit mode (no next hop). The
     /// `payload` must be a `RelaySubCell`-encoded body:
-    /// - `StreamEvent::Data` -> encode with [`DataBody`] + `CMD_DATA`
-    /// - `StreamEvent::End`  -> encode with [`EndBody`]  + `CMD_END`
+    /// - `StreamEvent::Data` -> encode with [`crate::stream::DataBody`] + `CMD_DATA`
+    /// - `StreamEvent::End`  -> encode with [`crate::stream::EndBody`]  + `CMD_END`
     ///
     /// Returns an error if `in_circ_id` is unknown or the circuit is
     /// not in `Open` state; callers should log and skip, NOT tear down

@@ -1,7 +1,8 @@
 # Operator guide
 
-Running a bridge means other people's traffic exits through your server. This page takes you
-from a bare VPS to a bridge people can actually use, and covers the choices that matter.
+When you run a bridge, other people's traffic exits through your server.
+This guide covers setting up a bridge on a VPS, granting access and
+maintaining the service.
 
 - [1. What you need](#1-what-you-need)
 - [2. Run the wizard](#2-run-the-wizard)
@@ -16,8 +17,7 @@ from a bare VPS to a bridge people can actually use, and covers the choices that
 ## 1. What you need
 
 - A server with a **public IP**. Anything from a $5 VPS upward.
-- A port. **443 is the best choice** - it's where HTTPS lives, so it's the least
-  interesting port on the internet.
+- A port available for the selected carriers. Check TCP and UDP separately.
 - The `mirage-bridge` and `mirage-setup` binaries.
 
 > **Where you host matters more than any config.** A bridge in a jurisdiction that honours
@@ -31,53 +31,70 @@ from a bare VPS to a bridge people can actually use, and covers the choices that
 mirage-setup
 ```
 
-It asks what it can't infer, and infers the rest. It will:
+Choose **New deployment** for a matching `bridge.json` and `client.json`.
+The client file contains the invite. **Bridge only** writes the bridge
+configuration and a separate private invite file (default `invite.txt`).
+The summary omits the invite. Keep the bridge's private keys on the server.
+Use a private terminal for setup. Pasted credentials such as a TSIG secret
+can appear in the terminal's scrollback or a session recording.
 
-1. **Preflight your bind address** - tells you immediately if the port is taken, needs root,
-   or isn't bindable, instead of failing after you've answered everything.
-2. **Ask for a profile** rather than thirty questions:
+| Profile | Carriers |
+|---|---|
+| **Balanced** (default) | Reality and Hysteria2 |
+| **Max reach** | Reality, Hysteria2, Shadowsocks-2022, WebSocket, WebRTC and HTTP/3, with optional meek, DoH and dnstt |
+| **Stealth** | Reality only |
+| **Behind a CDN** | WebSocket with optional meek |
+| **Custom** | Individual carrier choices |
 
-| Profile | Carriers | Use when |
-|---|---|---|
-| **Balanced** | Reality + Hysteria2 | Default. Right for most operators. |
-| **Max reach** | Everything, incl. DNS + CDN fallbacks | Users are on genuinely hostile networks. |
-| **Stealth** | Reality only, padding on | You want the smallest possible footprint. |
-| **Behind a CDN** | WebSocket + meek | You're fronting through nginx or Cloudflare. |
-| **Custom** | You pick each one | You know exactly what you want. |
+Choose a private output directory and review all paths, including optional
+service, timer and TSIG files. The wizard checks paths and asks about each
+existing file before writing. Declining an overwrite leaves all files
+untouched. Replacing the bridge identity invalidates existing invites.
+Private files use mode `0600` on Unix and inherit the parent directory's
+permissions on Windows.
 
-3. **Show you a review** of every choice before it writes anything.
-4. **Write `bridge.json` + `client.json` at `0600`** - they contain your bridge's private
-   keys. It refuses to silently overwrite an existing config, because replacing a bridge's
-   identity key invalidates every invite you've already handed out.
-5. **Offer a hardened systemd unit.**
+Each file is replaced atomically, with the bridge identity last. If a write
+fails partway through, check the list of files already written before using
+them. Back up an existing deployment before replacing it.
 
-### The questions that actually matter
+Run these offline checks before installing a new pair.
 
-**Public address.** What clients dial. This must be routable - the wizard rejects `0.0.0.0`,
-because a wildcard is a bind-only placeholder no client can connect to.
+```sh
+mirage-bridge bridge.json --check-config
+mirage-client client.json --check-config
+```
 
-**Reality cover domain.** When an unauthenticated scanner probes your port, the bridge gives
-it a *real* TLS session with this host. So a prober sees an ordinary website, not a bridge.
-Use a real, popular HTTPS site that is plausible for your server to talk to. To also match
-the cover's *certificate* (so a probe that compares the two sees the same leaf), set
-`reality_tls_mode = "borrow"` - the bridge fetches the cover's real leaf cert at startup.
-It still needs `reality_tls_signing_sk_hex`; see the Reality rows in
-[configuration.md](configuration.md#carriers-bridge-side).
+### Deployment settings
 
-**Probe decoy (`shadow_target`).** Unrecognised connections get forwarded here. Without it,
-a scanner learns your port is "something unusual that isn't a normal server" - which is
-exactly the signal you don't want to give.
+**Addresses.** Supply an address clients can reach and a nonzero port.
+Wildcards such as `0.0.0.0` are for listeners only. For a local IP literal,
+the wizard briefly tries to bind the TCP port. It skips this check for
+hostnames and leaves them unresolved.
 
-**Padding.** Costs bandwidth, defeats ML flow classifiers. **The client must set
-`pad_enabled` too** - it's an end-to-end agreement, not a server-side switch.
+**External services.** Supply the deployment's Reality, HTTP/3 and WebRTC
+hostnames when prompted, without a scheme, port or path. An empty WebRTC
+ICE server list uses host candidates only. If you enable dnstt for a
+paired client, supply the resolver's IP address and port.
+
+**Forwarding.** Review where the bridge sends unrecognised connections.
+Leaving `shadow_target` unset can still forward them to a configured Reality
+destination. See [bridge settings](configuration.md#carriers-bridge-side).
+
+**Peer settings.** Keep padding, stream multiplexing and Proteus settings
+compatible on both peers. Compare the two offline reports after any edits.
+For a live test, `mirage-bridge bridge.json --doctor` checks the local TCP
+port and configured Reality destinations. The separate upstream test runs
+only when you set [`doctor_upstream`](configuration.md#listener--limits).
 
 ---
 
 ## 3. Install it as a service
 
-The wizard writes a systemd unit with the hardening a key-holding, internet-facing daemon
-should have (`DynamicUser`, `ProtectSystem=strict`, `MemoryDenyWriteExecute`, a syscall
-filter, and `CAP_NET_BIND_SERVICE` only when your port needs it):
+The generated unit targets **systemd 251 or newer**. It uses
+[`LoadCredential=`](https://www.freedesktop.org/software/systemd/man/251/systemd.exec.html#Credentials)
+to give the dynamic service user a read-only copy of the root-owned config.
+Install the file under the name shown below even if you chose a different
+local filename. The unit expects the binary at `/usr/local/bin/mirage-bridge`.
 
 ```sh
 sudo install -Dm600 bridge.json /etc/mirage/bridge.json
@@ -96,31 +113,35 @@ sudo ufw allow 443/tcp && sudo ufw allow 443/udp   # UDP is needed for Hysteria2
 
 ## 4. Hand out access
 
-The wizard prints an **invite** - a `mirage://...` string with the bridge address, its public
-key, capability tokens, and the carriers you enabled. That single string is all a user needs.
+Privately send the generated **client file** to the intended user. For
+**Bridge only**, send the private invite file and matching carrier settings.
+For a Reality bridge with default settings the desktop client needs the
+Reality SNI hostname. Send the file for custom settings.
 
 ```sh
-mirage-client client.json      # or paste the invite into mirage-client-gui
+mirage-client client.json      # or open this file in mirage-client-gui
 ```
 
-Invites are **bearer credentials**: anyone holding one can use your bridge. Send them over a
-channel the censor can't read, and prefer one invite per person so you can reason about
-who's using what.
+Invites are **bearer credentials**. Anyone holding one can use your bridge.
+Keep them out of logs, screenshots and command-line arguments.
 
-Mint more later without touching the running bridge:
+Running `mirage-keygen` again creates a new identity. An invite for that
+identity will not grant access to an existing deployment. Its standard
+output contains bridge secrets and an invite even when the operator key
+is redacted. Redirect it to a new private file outside the repository.
+If you use port-hopping, the invite must carry matching port parameters.
 
-```sh
-mirage-keygen --bridge-endpoint <host:port> --write-client-config client.json
-```
+With `--write-bridge-config` and `--write-client-config`, keygen stages all
+requested files before replacing any of them. Use distinct file paths in
+existing private directories. Existing files require `--force`. That flag
+applies to all requested outputs, and a fresh bridge identity invalidates
+previous invites. Redirecting standard output with `>` bypasses this file
+review because the shell opens the destination before keygen starts.
 
-If your bridge uses **port-hopping** (`derived_port_base`/`derived_port_range` in
-`bridge.json`), mint invites that carry the matching hop parameters so clients can follow the
-rotation - otherwise they only ever dial the static `bind` port:
-
-```sh
-mirage-keygen --bridge-endpoint <host:port> --port-base <N> --port-range <N> \
-  --write-client-config client.json
-```
+Use `--bridge-endpoint` for the address clients should reach. Supply
+`--bridge-bind` separately if the local listener uses a different address
+or port. For example, a public DNS name can point to a router that forwards
+UDP to a numeric listener on the bridge.
 
 **Rotation.** `mirage-rotate` rolls keys on a schedule. Rotating the bridge identity key
 invalidates outstanding invites, which is exactly what you want after a suspected
@@ -134,10 +155,20 @@ compromise - and exactly what you don't want by accident.
 at rendezvous locations that rotate every epoch. Clients still need the
 invite's salt and credentials.
 
-**An announcement expires every epoch (1 hour).** Publishing once by hand gives you a
-deployment that stops being discoverable within the hour, which is the easiest way to get
-this wrong. So publishing has to repeat, and `mirage-setup` writes you a systemd timer that
-does it:
+Public DHT access is opt-in. The wizard supplies no default Nostr relays.
+Choosing publication destinations does not populate the paired client's
+`nostr_relays` or `dns_discovery_apexes`. Configure those lists separately
+if you want clients to use those channels.
+
+Announcements are time-limited. The optional publisher service and timer
+are templates for an operator who **already holds the matching
+`keygen.json`**. The wizard does not save the operator signing key or
+create that file. Skip this step for a wizard-only deployment. Generating
+fresh keys will create a different identity.
+
+On a systemd 251+ publisher host, install the matching private file and the
+two templates. Install `tsig.key` at `/etc/mirage/tsig.key` with mode
+`0600` first if DNS publishing is enabled.
 
 ```sh
 sudo install -Dm600 keygen.json /etc/mirage/keygen.json
@@ -210,18 +241,18 @@ no inbound exposure is stronger.
 
 ## 6. Multi-hop
 
-A relay-enabled bridge can be a middle hop in a circuit of up to 3 bridges. Each hop is
-authenticated separately and can only unwrap its own layer, so **no single bridge sees both
-who the user is and where they're going**.
+A relay-enabled bridge can be a middle hop in a circuit of up to three
+bridges. Each hop authenticates separately. If no additional bridge
+qualifies, the current client can proceed through the entry alone. In that
+case the same bridge sees both the client and the destination.
 
-The wizard asks; in config it's:
+The wizard can enable the bridge's relay role with this setting.
 
 ```json
 { "circuit_relay_enabled": true }
 ```
 
-Relaying costs bandwidth and makes you carry traffic you can't inspect. That's the point -
-but decide deliberately.
+Review peer authorization and account for the bandwidth used by relayed sessions.
 
 ---
 
@@ -235,9 +266,10 @@ journalctl -u mirage-bridge -f
 
 Set `metrics_bind` for counters - **bind it to localhost**, never a public interface.
 
-**Privacy of your own logs.** `anonymize_client_logs` and `anonymize_target_logs` are on by
-default. Leave them on: a seized bridge with verbose logs deanonymizes your users
-retroactively. The best defence against a subpoena is not having the data.
+**Log privacy.** Both `anonymize_client_logs` and `anonymize_target_logs`
+default to `true`. The bridge uses per-run labels for client IPs and
+redacts destinations. The same label can still link events during one
+run. Restrict access to logs and review them before sharing.
 
 **Don't become an open proxy.** `allow_private_network_targets` and
 `allow_loopback_targets` default to `false` - that's what stops a client using your bridge to
@@ -256,8 +288,13 @@ Every knob: **[configuration](configuration.md)**.
 
 ## 8. Admin web UI (optional)
 
-Instead of hand-editing `bridge.json`, run a small **local web UI** to see live counters, edit the
-config, and restart the service from a browser:
+Run the **local web UI** to see live counters. With a writable manual
+configuration the UI can also save edits.
+
+The generated systemd service receives a **read-only** configuration.
+Edit `/etc/mirage/bridge.json` as the administrator, validate it with
+`sudo mirage-bridge --config /etc/mirage/bridge.json --check-config`, then
+run `sudo systemctl restart mirage-bridge` to load a fresh copy.
 
 ```sh
 mirage-bridge bridge.json --admin-ui        # serves on http://127.0.0.1:3825
@@ -279,9 +316,8 @@ is mode `0600` on Unix and inherits the directory ACL on Windows. Protect it
 like the bridge config. The UI:
 
 - shows the live dashboard (sessions, per-transport counts, Reality probes, rate-limit drops);
-- lets you edit every config field, grouped by section, and **Save** (written atomically, `0600`);
-- **Restart**s the `mirage-bridge` systemd unit to apply changes (set the unit name with
-  `admin_service` if yours differs).
+- can **Save** configuration edits when the process has write access to the config directory
+- can **Restart** the `mirage-bridge` systemd unit when permitted by the host
 
 It defaults to loopback and requires the token; it can read and write your bridge config,
 including key material. Keep it on `127.0.0.1` (SSH-forward a port to reach it remotely). An
@@ -293,60 +329,60 @@ You can also enable it from the config file instead of the flag: `"admin_bind": 
 
 ## 9. Proteus + paranoid mode (optional)
 
-**Proteus** makes authenticated sessions wear the packet sizes and timing of a *real recorded flow*
-instead of their own. Turn it on:
+**Proteus** uses recorded traffic schedules on supported carriers. If you
+enable it, the wizard asks separately whether the bridge and client may
+record automatically. Both prompts default to **No**. For each machine
+where you decline, provide a local trace library path on that machine.
+Make sure the library contains traces and the daemon can read it before
+startup. The wizard records the path without copying the library.
 
-```json
-{ "proteus": true }
-```
-
-on the bridge and on clients. That is the whole procedure. With no library configured the daemon
-records and refreshes its own cover in-process - nothing to install, nothing to ship. The default
-2.5 GB/day budget sources a browse class plus a dense upstream class; 6 GB/day or more adds video,
-because a video capture is the better downstream disguise while its upstream is too sparse to carry
-a handshake, so Proteus pairs the two. Per session it chains a random shuffle of several traces, so
-nothing loops.
+Automatic recording contacts external HTTPS sites directly at runtime.
+Those sites can see the recording machine's public IP address. Existing
+configurations are unchanged. A manual `"proteus": true` setting without
+a `proteus_profile` path still allows automatic recording.
 
 ### Budget for it before you enable it
 
-Cover runs for as long as a session is open, busy or idle, and the envelope's rate is therefore also
-a ceiling on every client's throughput. The two are the same quantity, 1:1 - user bytes displace
-padding rather than adding to it, which is precisely what makes an idle tunnel and a busy one look
-alike:
+An open session consumes bandwidth even when idle. The schedule limits
+how many bytes can be sent. Framing, flow control, loss and idle slots
+reduce the rate available to applications. The table estimates bandwidth
+cost. See the [throughput measurements](proteus-throughput.md) for the
+difference between scheduled bytes and delivered application data.
 
 | budget | cover bill per client | sustained throughput |
 |---|---|---|
 | 2.5 GB/day (default) | 2.5 GB/day | ~0.23 Mbit/s |
 | 6 GB/day (adds video cover) | 6 GB/day | ~0.56 Mbit/s |
 
-Multiply by your client count, and by the fraction of the day a client is actually connected - this
-is a per session-day figure, so a client online two hours a day costs two hours of cover, not
-twenty-four.
+The table assumes one client connected for a full day. Multiply the daily
+cost by the number of clients and the average fraction of the day each
+spends connected. A client online for two hours uses two hours of cover.
 
-Set `proteus_max_gb_day` to your own number, or `"unlimited"`. Since the
-relationship is 1:1, that number IS the throughput you are buying: ~2 GB/hour connected gets a
-client roughly 5 Mbit/s, ~7-11 GB/hour gets 15-25 Mbit/s, because at those budgets the recorder can
-use real video cover rather than page loads.
+Set `proteus_max_gb_day` to a daily limit or `"unlimited"`. Higher budgets
+allow the recorder to use video cover. At ~2 GB/hour connected, the
+schedule allows roughly 5 Mbit/s. At ~7-11 GB/hour it allows 15-25 Mbit/s.
+Application throughput can be lower.
 
-**The budget also sets worst-case latency, not just throughput - for browse cover.** Cheap cover
-cannot also be smooth: a page load is either fast, which costs, or waiting, which is a gap the
-tunnel stalls inside, so a client complaining that browsing is laggy needs a bigger budget, not a
-shaping knob. There is not one; see [Proteus](proteus.md) for why that is a theorem rather than a
-missing feature.
+**Browse cover.** The budget also affects worst-case latency. The tunnel
+stalls during gaps between page loads. Shortening these gaps increases
+bandwidth use and requires a larger budget. There is no independent
+latency setting. See [Proteus](proteus.md) for the derivation.
 
-**Video cover is the exception, and it does not respond to the budget at all.** A video capture
-waits each segment's true duration, so the tunnel inherits a stall that long - measured 5.8 s on
-the default PeerTube sources and 10 s on Aparat and Turkey's NTV. No HLS source publishes segments
-under the 2 s ceiling. Raising the budget buys a fatter variant of the same stream with the same
-segments, so it changes nothing here. If clients need low latency, keep the budget below the
-6 GB/day video threshold and stay on browse cover.
+**Video cover.** Each stall lasts as long as a video segment. Measured
+stalls were 5.8 s on the default PeerTube sources and 10 s on Aparat and
+Turkey's NTV. None of the HLS sources tested met the 2 s ceiling. A higher
+budget selects a higher bitrate for the same segments, so the stalls last
+just as long. For low latency, keep the budget below the 6 GB/day video
+threshold and use browse cover.
 
-A budget is a THROUGHPUT and LATENCY choice, not a concealment one - a censor-vantage matrix
-measured every budget indistinguishable FROM EACH OTHER - so pick the cheapest one your users can
-tolerate rather than the biggest one you can afford. That is a statement about budgets, not a claim
-that the tunnel is undetectable: a replicated measurement still finds a small residual activity
-signal (about AUC 0.57 against a 0.53 control) on every budget tested. See [Proteus](proteus.md). If your deployment needs line rate and will not pay for it, run
-the Reality carrier WITHOUT Proteus and accept that flow shape is then exposed to traffic analysis.
+Choose the lowest budget that meets your users' throughput and latency
+requirements. Measurements from a censor's vantage point could not
+distinguish the tested budgets from one another. They do **not** establish
+that the tunnel is undetectable. A replicated measurement found a small
+residual activity signal at every tested budget (about AUC 0.57 against
+a 0.53 control). See [Proteus](proteus.md). Running Reality without Proteus
+avoids the cover cost for deployments that need line rate, but exposes
+the flow shape to traffic analysis.
 
 Note also that Proteus does not cover every carrier. Reality, WebSocket, Shadowsocks-2022,
 Hysteria2, h3, meek and DoH wear the envelope; plain TCP, obfs-tcp, dnstt and WebRTC do not, on

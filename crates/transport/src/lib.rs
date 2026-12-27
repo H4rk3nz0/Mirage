@@ -193,7 +193,8 @@ pub trait ClientTransport: Send + Sync {
 }
 
 /// Filter announcements by the client's transport mask. Returns the
-/// subset whose `transport_caps` overlaps with `client_mask`.
+/// subset with at least one shared carrier. Requirements and layers must
+/// be checked separately, even when both peers advertise them.
 ///
 /// This is the capability-negotiation step: a client
 /// supporting only Reality skips announcements whose
@@ -202,6 +203,7 @@ pub fn filter_by_capability(
     announcements: &[Announcement],
     client_mask: u32,
 ) -> Vec<&Announcement> {
+    let client_mask = client_mask & mirage_discovery::wire::transport_caps::MASK_CARRIERS;
     announcements
         .iter()
         .filter(|a| a.transport_caps & client_mask != 0)
@@ -215,7 +217,7 @@ pub fn _now_for_tests() -> Instant {
 
 #[allow(missing_docs)]
 pub mod _arc_box {
-    /// Re-export so callers can construct an Arc<Box<dyn ClientTransport>>
+    /// Re-export so callers can construct an `Arc<Box<dyn ClientTransport>>`
     /// without depending on this crate's choice of Arc/Box.
     pub use std::sync::Arc;
 }
@@ -262,6 +264,21 @@ mod tests {
         // Client speaks neither.
         let f = filter_by_capability(&anns, transport_caps::WEBRTC);
         assert_eq!(f.len(), 0);
+    }
+
+    #[test]
+    fn feature_or_retired_bits_alone_never_select_a_carrier() {
+        use transport_caps::*;
+        let non_carriers = OBFS4 | HLS | VLESS | CIRCUIT_RELAY | PROTEUS_REQUIRED | (1 << 31);
+        let anns = [
+            ann(non_carriers),
+            ann(non_carriers | WEBRTC),
+            ann(non_carriers | REALITY_V2),
+        ];
+        assert!(filter_by_capability(&anns, non_carriers).is_empty());
+        let matches = filter_by_capability(&anns, non_carriers | WEBRTC);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].transport_caps, non_carriers | WEBRTC);
     }
 
     #[test]

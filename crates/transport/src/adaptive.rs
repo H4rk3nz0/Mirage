@@ -26,7 +26,7 @@
 //!    online with an importance-weighted, EXP3.S-flavoured recovery floor so a
 //!    *blocked* arm can climb back when the environment shifts (a censor lifts a
 //!    block, or the user moves to a new network).
-//! 2. **[`DiversityGuard`]** - caps any single transport's share of recent
+//! 2. **`DiversityGuard`** - caps any single transport's share of recent
 //!    selections, so load spreads across arms/bridges. Anti-enumeration *and*
 //!    extra entropy, as a hard constraint rather than a hope.
 //! 3. **[`Posture`]** - a censorship-posture read that gates whole transport

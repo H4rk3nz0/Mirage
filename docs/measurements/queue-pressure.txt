@@ -1,0 +1,8 @@
+running 1 test
+test measure_queue_pressure ... mux_pressure lanes=1 blocked=1 rounds=4 window=65536 completed=1 bytes=524288 samples=34 outstanding_peak=196608 send_peak=131072 receive_peak=131072 payload_peak=196608 send_capacity_peak=196608 receive_capacity_peak=131072 capacity_peak=327680 pending_frames_peak=1 outstanding_final=0 timeouts=0 half_closed=1 retained_send_bytes=0
+mux_pressure lanes=8 blocked=1 rounds=4 window=65536 completed=8 bytes=4194304 samples=34 outstanding_peak=655360 send_peak=589824 receive_peak=589824 payload_peak=655360 send_capacity_peak=1114112 receive_capacity_peak=589824 capacity_peak=1703936 pending_frames_peak=8 outstanding_final=0 timeouts=0 half_closed=8 retained_send_bytes=0
+mux_pressure lanes=32 blocked=1 rounds=4 window=65536 completed=32 bytes=16777216 samples=34 outstanding_peak=2228224 send_peak=2162688 receive_peak=2162688 payload_peak=2228224 send_capacity_peak=4259840 receive_capacity_peak=2162688 capacity_peak=6422528 pending_frames_peak=32 outstanding_final=0 timeouts=0 half_closed=32 retained_send_bytes=0
+mux_pressure lanes=128 blocked=1 rounds=4 window=65536 completed=128 bytes=67108864 samples=34 outstanding_peak=8519680 send_peak=8454144 receive_peak=8454144 payload_peak=8519680 send_capacity_peak=16842752 receive_capacity_peak=8454144 capacity_peak=25296896 pending_frames_peak=128 outstanding_final=0 timeouts=0 half_closed=128 retained_send_bytes=0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.18s

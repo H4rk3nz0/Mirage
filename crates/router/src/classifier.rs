@@ -8,7 +8,7 @@
 //! 3. SOCKS5 protocol - UDP ASSOCIATE biases toward [`Class::Realtime`]
 //!    unless the port matches a known TCP-fallback (e.g. DNS).
 //! 4. Port heuristic - see [`Classifier::classify_tcp`] /
-//!    [`classify_udp`].
+//!    [`Classifier::classify_udp`].
 //! 5. Default - TCP defaults to [`Class::Interactive`]; UDP defaults
 //!    to [`Class::Realtime`] (since unknown UDP is most likely
 //!    media or gaming).
@@ -33,8 +33,8 @@ pub enum Protocol {
 /// Classifier with TCP / UDP heuristic tables.
 ///
 /// Construct via [`Classifier::standard`] for the default tables, or
-/// build a custom one via [`Classifier::new`] + [`override_tcp`] /
-/// [`override_udp`].
+/// build a custom one via [`Classifier::new`] + [`Classifier::override_tcp`] /
+/// [`Classifier::override_udp`].
 pub struct Classifier {
     tcp_overrides: HashMap<u16, Class>,
     udp_overrides: HashMap<u16, Class>,

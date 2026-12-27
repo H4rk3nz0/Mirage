@@ -2,13 +2,13 @@
 //!
 //! Two state machines: [`HandshakeInitiator`] (client side) and
 //! [`HandshakeResponder`] (bridge side). Both consume and produce fixed-size
-//! wire messages. Message 3 carries a 136-byte [`CapabilityToken`] payload
-//! inside Noise's AEAD; the responder verifies (bridge-pinning, signature,
-//! expiry, replay) before transitioning to transport mode.
+//! wire messages. Message 3 carries a [`CapabilityToken`] or
+//! [`FsCapabilityToken`] inside Noise's AEAD. The responder checks the
+//! bridge identity, signature, expiry and replay state before accepting it.
 
 use mirage_crypto::hybrid_kem::{
-    generate_keypair as mlkem_generate, MlKemDk, MlKemEk, MLKEM_CT_BYTES, MLKEM_EK_BYTES,
-    MLKEM_SS_BYTES,
+    generate_keypair as mlkem_generate, MlKemDk, MlKemEk, MlKemSharedSecret, MLKEM_CT_BYTES,
+    MLKEM_EK_BYTES, MLKEM_SS_BYTES,
 };
 use mirage_crypto::zeroize::Zeroizing;
 use mirage_discovery::replay::{ReplaySet, SyncReplaySet};
@@ -24,81 +24,40 @@ use crate::wire::{
 };
 
 /// Noise handshake pattern used by Mirage v0.1 (spec §2).
-pub const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+pub const NOISE_PATTERN: &str = mirage_spec::NOISE_PATTERN;
 
 /// Clock-skew grace window applied to token `expires_at` checks (seconds).
-pub const TOKEN_GRACE_SECONDS: u64 = 60;
+pub const TOKEN_GRACE_SECONDS: u64 = mirage_spec::TOKEN_GRACE_SECONDS;
 
 // SessionKeys - material produced by a completed handshake
 
 /// Material produced by a completed handshake.
 ///
-/// `session_binding` is a public transcript hash and is not secret.
-/// `mlkem_ss` IS secret; callers MUST zeroize it via [`SessionKeys::zeroize_ss`]
-/// if not immediately handed off to a consumer (such as [`crate::SessionFramer`])
-/// that zeroizes its own local copy. The struct does NOT implement `Drop`
-/// because we rely on partial-move semantics (`let transport = keys.transport`)
-/// in consumers; Rust forbids partial-move on `Drop`-implementing types.
-///
-/// `transport` owns snow's internal keys; snow does not currently zeroize
-/// on drop (tracked as an upstream concern).
+/// The shared secret has its own zeroizing owner. It is cleared even if
+/// the caller abandons the session or moves the Noise transport out.
+/// The Noise state follows the upstream provider's own lifetime rules.
 pub struct SessionKeys {
     /// Session binding (spec §3.5): BLAKE3 of Noise transcript + ML-KEM bytes.
     /// Identical on both sides. Public transcript hash; not secret.
     pub session_binding: [u8; 32],
     /// Noise transport state for post-handshake AEAD frames.
     pub transport: snow::TransportState,
-    /// ML-KEM-768 shared secret. Identical on both sides. **Callers MUST
-    /// zeroize** (via `zeroize_ss` or consumer handoff) before dropping.
-    pub mlkem_ss: [u8; MLKEM_SS_BYTES],
+    /// Borrow with `as_bytes()` for derivation. Dropping it clears its buffer.
+    pub mlkem_ss: MlKemSharedSecret,
 }
 
 impl SessionKeys {
-    /// Zero out `mlkem_ss`. Call this if the `SessionKeys` won't be passed
-    /// into a consumer that zeroizes its own local copy.
+    /// Optional early cleanup if the secret is no longer needed.
     pub fn zeroize_ss(&mut self) {
         use mirage_crypto::zeroize::Zeroize;
         self.mlkem_ss.zeroize();
     }
 }
 
-// Explicit, non-derived `Debug` that refuses to print secret material.
-//
-// `#[derive(Debug)]` on `SessionKeys` would print `mlkem_ss` byte-by-byte
-// the first time a caller drops the struct into a `tracing::error!` or
-// `dbg!`. Under the "lives at stake" threat model we'd then have the
-// shared secret in an operator's journald, sentry trace, or container
-// logger - and from there in backups, sidecar shippers, and whoever else
-// reads logs. The `zeroize` discipline in memory is worthless if we hand
-// the bytes to syslog first.
-//
-// We show:
-// - `session_binding` (BLAKE3 of the transcript; public by spec §3.5),
-// - a hex prefix of that binding for grep-ability in logs,
-// - `mlkem_ss` length only, with the value elided,
-// - `transport` as `<redacted>` (snow keeps raw keys inside it).
-//
-// If a future change adds a secret field, this impl must be updated in
-// the same PR - that is the point of not deriving.
+// Keep the per-session binding out of logs as well as the secret.
 impl core::fmt::Debug for SessionKeys {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let sb_hex: String = self
-            .session_binding
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        f.debug_struct("SessionKeys")
-            .field("session_binding_prefix", &format_args!("{sb_hex}..."))
-            .field(
-                "mlkem_ss",
-                &format_args!("<redacted: {} bytes>", MLKEM_SS_BYTES),
-            )
-            .field(
-                "transport",
-                &format_args!("<redacted: snow::TransportState>"),
-            )
-            .finish()
+        f.write_str("SessionKeys { <redacted> }")
     }
 }
 
@@ -111,7 +70,7 @@ fn derive_session_binding(
     mlkem_ct: &[u8; MLKEM_CT_BYTES],
     mlkem_ss: &[u8; MLKEM_SS_BYTES],
 ) -> [u8; 32] {
-    let mut hasher = mirage_crypto::blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(mirage_crypto::blake3::Hasher::new());
     hasher.update(b"mirage-session-binding-v1");
     hasher.update(&wire_version.to_be_bytes());
     hasher.update(noise_h);
@@ -327,20 +286,14 @@ enum InitiatorState {
 /// Call sequence: [`HandshakeInitiator::new`] -> [`HandshakeInitiator::write_message_1`] ->
 /// [`HandshakeInitiator::read_message_2`] -> [`HandshakeInitiator::write_message_3`].
 ///
-/// **Does not implement `Debug`** (I12). It holds `Option<Zeroizing<[u8; 32]>>`
-/// with the ML-KEM shared secret, and `Zeroizing<T>` deliberately has no
-/// `Debug` impl - the compiler will reject any future `#[derive(Debug)]`.
-/// If you find yourself wanting to log a handshake state, log the
-/// `SessionKeys` produced by `write_message_3` instead, which has a
-/// redacted manual `Debug` impl.
+/// Handshake states hold credentials and intentionally omit Debug.
 pub struct HandshakeInitiator {
     noise: HandshakeState,
-    mlkem_dk: MlKemDk,
+    mlkem_dk: Option<MlKemDk>,
     mlkem_ek_bytes: [u8; MLKEM_EK_BYTES],
     mlkem_ct_bytes: Option<[u8; MLKEM_CT_BYTES]>,
-    /// Secret. `Zeroizing<[u8; 32]>` zeroes on drop even if the initiator
-    /// is dropped mid-state (e.g., via panic or error path).
-    mlkem_ss: Option<Zeroizing<[u8; MLKEM_SS_BYTES]>>,
+    /// Cleared even when the handshake is abandoned mid-flight.
+    mlkem_ss: Option<MlKemSharedSecret>,
     wire_version: u16,
     state: InitiatorState,
     expected_remote_static: [u8; 32],
@@ -427,7 +380,7 @@ impl HandshakeInitiator {
         let (ek, dk) = mlkem_generate();
         Ok(Self {
             noise,
-            mlkem_dk: dk,
+            mlkem_dk: Some(dk),
             mlkem_ek_bytes: ek.to_bytes(),
             mlkem_ct_bytes: None,
             mlkem_ss: None,
@@ -508,9 +461,14 @@ impl HandshakeInitiator {
 
         let mut mlkem_ct = [0u8; MLKEM_CT_BYTES];
         mlkem_ct.copy_from_slice(&payload_out[..MLKEM_CT_BYTES]);
-        let ss = self.mlkem_dk.decapsulate(&mlkem_ct);
+        // Retire the decapsulation key as soon as its only use completes.
+        let ss = self
+            .mlkem_dk
+            .take()
+            .ok_or(SessionError::State("decapsulation key consumed"))?
+            .decapsulate(&mlkem_ct);
         self.mlkem_ct_bytes = Some(mlkem_ct);
-        self.mlkem_ss = Some(Zeroizing::new(ss));
+        self.mlkem_ss = Some(ss);
         Ok(())
     }
 
@@ -528,10 +486,15 @@ impl HandshakeInitiator {
     ///
     /// Used by `SingleTransportHopRuntime::extend_hop` in Phase 2G+
     /// so circuit HopKeys are stable before msg3 is sent.
-    pub fn circuit_hop_binding(&self) -> Result<([u8; MLKEM_SS_BYTES], [u8; 32]), SessionError> {
-        let mlkem_ss: &[u8; MLKEM_SS_BYTES] = self.mlkem_ss.as_deref().ok_or(
-            SessionError::State("circuit_hop_binding: call after read_message_2"),
-        )?;
+    /// The secret is borrowed. Derive the hop keys before consuming the initiator.
+    pub fn circuit_hop_binding(&self) -> Result<(&[u8; MLKEM_SS_BYTES], [u8; 32]), SessionError> {
+        let mlkem_ss = self
+            .mlkem_ss
+            .as_ref()
+            .map(MlKemSharedSecret::as_bytes)
+            .ok_or(SessionError::State(
+                "circuit_hop_binding: call after read_message_2",
+            ))?;
         let mlkem_ct = self.mlkem_ct_bytes.ok_or(SessionError::State(
             "circuit_hop_binding: mlkem_ct missing (call after read_message_2)",
         ))?;
@@ -545,7 +508,7 @@ impl HandshakeInitiator {
             &mlkem_ct,
             mlkem_ss,
         );
-        Ok((*mlkem_ss, circuit_binding))
+        Ok((mlkem_ss, circuit_binding))
     }
 
     /// Produce message 3 and complete the handshake.
@@ -580,11 +543,7 @@ impl HandshakeInitiator {
         .encode();
 
         let noise_h = noise_h_32(&self.noise)?;
-        // Keep K_pq inside its Zeroizing wrapper so this local wipes on drop -
-        // do NOT deref-copy it into a bare `[u8; 32]`, which would leave an
-        // un-zeroized copy on the stack. The `SessionKeys.mlkem_ss` field built
-        // below is the caller-managed copy (wiped by SessionFramer::from_session_keys
-        // -> zeroize_ss).
+        // Transfer the single owner into the completed session.
         let mlkem_ss = self
             .mlkem_ss
             .take()
@@ -598,7 +557,7 @@ impl HandshakeInitiator {
             &noise_h,
             &self.mlkem_ek_bytes,
             &mlkem_ct_bytes,
-            &mlkem_ss,
+            mlkem_ss.as_bytes(),
         );
         let transport = self.noise.into_transport_mode()?;
         self.state = InitiatorState::Complete;
@@ -608,7 +567,7 @@ impl HandshakeInitiator {
             SessionKeys {
                 session_binding,
                 transport,
-                mlkem_ss: *mlkem_ss,
+                mlkem_ss,
             },
         ))
     }
@@ -626,7 +585,7 @@ enum ResponderState {
 /// Post-msg2 circuit-hop material produced by
 /// [`HandshakeResponder::write_message_2_for_circuit_hop`]:
 /// `(hs_msg2, mlkem_ss, circuit_binding)`.
-type CircuitHopMaterial = (Vec<u8>, [u8; MLKEM_SS_BYTES], [u8; 32]);
+type CircuitHopMaterial<'a> = (Vec<u8>, &'a [u8; MLKEM_SS_BYTES], [u8; 32]);
 
 /// Bridge-side handshake state machine.
 ///
@@ -640,7 +599,7 @@ pub struct HandshakeResponder {
     peer_mlkem_ek: Option<[u8; MLKEM_EK_BYTES]>,
     mlkem_ct_bytes: Option<[u8; MLKEM_CT_BYTES]>,
     /// Secret. Zeroizes on drop (including panic paths).
-    mlkem_ss: Option<Zeroizing<[u8; MLKEM_SS_BYTES]>>,
+    mlkem_ss: Option<MlKemSharedSecret>,
     wire_version: u16,
     state: ResponderState,
     /// Bridge's own Ed25519 identity - tokens must name this key.
@@ -758,7 +717,7 @@ impl HandshakeResponder {
         let peer_ek = MlKemEk::from_bytes(&peer_ek_bytes).map_err(SessionError::MlKem)?;
         let (ct, ss) = peer_ek.encapsulate();
         self.mlkem_ct_bytes = Some(ct);
-        self.mlkem_ss = Some(Zeroizing::new(ss));
+        self.mlkem_ss = Some(ss);
 
         let mut snow_out = vec![0u8; NOISE_MSG_2_LEN + 16];
         let n = self.noise.write_message(&ct, &mut snow_out)?;
@@ -790,13 +749,19 @@ impl HandshakeResponder {
     ///
     /// Used by `mirage_bridge::circuit_executor` in `perform_handshake`
     /// (Phase 2H).
-    pub fn write_message_2_for_circuit_hop(&mut self) -> Result<CircuitHopMaterial, SessionError> {
+    pub fn write_message_2_for_circuit_hop(
+        &mut self,
+    ) -> Result<CircuitHopMaterial<'_>, SessionError> {
         let hs_msg2 = self.write_message_2()?;
         // After write_message_2, noise_h includes msg1+msg2.
         let noise_h = noise_h_32(&self.noise)?;
-        let mlkem_ss: [u8; MLKEM_SS_BYTES] = *self.mlkem_ss.as_deref().ok_or(
-            SessionError::State("mlkem_ss missing after msg2 circuit path"),
-        )?;
+        let mlkem_ss = self
+            .mlkem_ss
+            .as_ref()
+            .map(MlKemSharedSecret::as_bytes)
+            .ok_or(SessionError::State(
+                "mlkem_ss missing after msg2 circuit path",
+            ))?;
         let mlkem_ek = self.peer_mlkem_ek.ok_or(SessionError::State(
             "mlkem_ek missing after msg2 circuit path",
         ))?;
@@ -804,7 +769,7 @@ impl HandshakeResponder {
             "mlkem_ct missing after msg2 circuit path",
         ))?;
         let circuit_binding =
-            derive_session_binding(self.wire_version, &noise_h, &mlkem_ek, &mlkem_ct, &mlkem_ss);
+            derive_session_binding(self.wire_version, &noise_h, &mlkem_ek, &mlkem_ct, mlkem_ss);
         Ok((hs_msg2, mlkem_ss, circuit_binding))
     }
 
@@ -1000,7 +965,7 @@ impl HandshakeResponder {
         let mlkem_ct_bytes = self
             .mlkem_ct_bytes
             .ok_or(SessionError::State("mlkem_ct missing at msg 3"))?;
-        let mlkem_ss: [u8; MLKEM_SS_BYTES] = *self
+        let mlkem_ss = self
             .mlkem_ss
             .take()
             .ok_or(SessionError::State("mlkem_ss missing at msg 3"))?;
@@ -1010,7 +975,7 @@ impl HandshakeResponder {
             &noise_h,
             &mlkem_ek_bytes,
             &mlkem_ct_bytes,
-            &mlkem_ss,
+            mlkem_ss.as_bytes(),
         );
         let transport = self.noise.into_transport_mode()?;
         self.state = ResponderState::Complete;
@@ -1408,6 +1373,37 @@ mod tests {
     }
 
     #[test]
+    fn both_peers_require_the_exact_session_wire_version() {
+        let p = fresh_party();
+        let token = issue_token(p.bridge_ed_pk, &p.op_sk, [0x03; 32], 1_700_000_000);
+        let mut initiator = HandshakeInitiator::new(&p.init_x_sk, &p.bridge_x_pk, &token).unwrap();
+        let mut responder =
+            HandshakeResponder::new(&p.bridge_x_sk, &p.bridge_ed_pk, &p.op_pk).unwrap();
+        let m1 = initiator.write_message_1().unwrap();
+        let mut request = Message1::decode(&m1).unwrap();
+        assert_eq!(request.wire_version, mirage_spec::WIRE_VERSION);
+        for version in [0, 2] {
+            request.wire_version = version;
+            assert!(matches!(
+                responder.read_message_1(&request.encode()),
+                Err(SessionError::VersionMismatch { peer, min, max })
+                    if peer == version && min == mirage_spec::WIRE_VERSION && max == min
+            ));
+        }
+        responder.read_message_1(&m1).unwrap();
+        let mut response = Message2::decode(&responder.write_message_2().unwrap()).unwrap();
+        assert_eq!(response.wire_version, mirage_spec::WIRE_VERSION);
+        for version in [0, 2] {
+            response.wire_version = version;
+            assert!(matches!(
+                initiator.read_message_2(&response.encode()),
+                Err(SessionError::VersionMismatch { peer, min, max })
+                    if peer == version && min == mirage_spec::WIRE_VERSION && max == min
+            ));
+        }
+    }
+
+    #[test]
     fn handshake_with_token_roundtrip() {
         let p = fresh_party();
         let token = issue_token(p.bridge_ed_pk, &p.op_sk, [0x01u8; 32], 1_700_000_000);
@@ -1415,7 +1411,7 @@ mod tests {
         let mut v = TokenVerifier::new(&mut rs, 1_700_000_000);
         let (ik, rk) = expect_ok(run_handshake(&p, &token, &mut v), "handshake");
         assert_eq!(ik.session_binding, rk.session_binding);
-        assert_eq!(ik.mlkem_ss, rk.mlkem_ss);
+        assert!(ik.mlkem_ss.as_bytes() == rk.mlkem_ss.as_bytes());
         assert_eq!(rs.len(), 1, "token recorded");
     }
 
@@ -1442,6 +1438,27 @@ mod tests {
             Ok(_) => panic!("expected TokenVerification({}), got Ok", expected),
             Err(e) => panic!("expected TokenVerification({}), got {}", expected, e),
         }
+    }
+
+    #[test]
+    fn token_expiry_uses_signed_deadline_and_inclusive_grace() {
+        let p = fresh_party();
+        let issued = 1_700_000_000;
+        let token = issue_token(p.bridge_ed_pk, &p.op_sk, [0x04; 32], issued);
+        assert!(token.expires_at > issued + mirage_spec::DISCOVERY_EPOCH_SECONDS);
+        let deadline = token.expires_at + mirage_spec::TOKEN_GRACE_SECONDS;
+        let mut replay = ReplaySet::new(16);
+        let mut verifier = TokenVerifier::new(&mut replay, deadline);
+        let (mut ik, mut rk) = run_handshake(&p, &token, &mut verifier).unwrap();
+        ik.zeroize_ss();
+        rk.zeroize_ss();
+        assert!(replay.contains(&token.token_id, deadline));
+
+        // Use a fresh replay set so rejection can only be due to expiry.
+        let mut fresh = ReplaySet::new(16);
+        let mut verifier = TokenVerifier::new(&mut fresh, deadline + 1);
+        assert_token_err(run_handshake(&p, &token, &mut verifier), "token expired");
+        assert!(fresh.is_empty());
     }
 
     #[test]
@@ -1722,13 +1739,6 @@ mod tests {
             rendered.contains("<redacted"),
             "debug must mark secrets as redacted: {rendered}"
         );
-        // Smoking gun: not a single byte of the shared secret should
-        // appear in the output, in any casing or separator style.
-        let hex_lower: String = ik.mlkem_ss.iter().map(|b| format!("{b:02x}")).collect();
-        let hex_upper = hex_lower.to_ascii_uppercase();
-        assert!(
-            !rendered.contains(&hex_lower) && !rendered.contains(&hex_upper),
-            "mlkem_ss leaked into Debug output"
-        );
+        assert_eq!(rendered, "SessionKeys { <redacted> }");
     }
 }

@@ -91,7 +91,7 @@ pub async fn token_batch_no_jitter_baseline(batch_size: usize) -> AdversaryResul
     Ok(DetectionVerdict::Defended)
 }
 
-/// Boxed [`Adversary`] wrapper for the jittered-path test.
+/// Boxed [`Adversary`](crate::Adversary) wrapper for the jittered-path test.
 pub struct TokenBatchCorrelator {
     /// Number of tokens to mint.
     pub batch_size: usize,

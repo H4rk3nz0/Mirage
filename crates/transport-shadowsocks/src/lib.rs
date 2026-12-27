@@ -41,9 +41,9 @@
 //!
 //! # Threat model fit
 //!
-//! - **T1 (signature DPI):** [ok] - The wire looks like uniform random bytes
+//! - **T1 (signature DPI):** `[ok]` - The wire looks like uniform random bytes
 //!   from byte 0; no distinguishable header, no TLS `ClientHello`, no HTTP.
-//! - **T2 (active prober):** [ok] - Without the PSK an active prober cannot
+//! - **T2 (active prober):** `[ok]` - Without the PSK an active prober cannot
 //!   forge the first AEAD-encrypted chunk; the server simply closes on
 //!   decryption failure.
 //! - **T3 (ML on flow shape):** partial - AEAD chunking adds 18 bytes of
@@ -63,7 +63,7 @@
 //! request handshake framing. The spec's request stream is two distinct header
 //! chunks - a fixed-length header chunk (`type | timestamp | length`, no length
 //! prefix) followed by a separate variable-length header chunk. Mirage instead
-//! seals the whole header as ONE generic data chunk via [`encrypt_chunk`] (an
+//! seals the whole header as ONE generic data chunk via `encrypt_chunk` (an
 //! 18-byte encrypted length field then the payload) and reads it back
 //! symmetrically. Client and bridge agree, and nothing is passively visible
 //! (all AEAD from byte 0), but a real SS-2022 parser will NOT interoperate with
@@ -676,7 +676,7 @@ where
 /// On success returns an [`Ss2022Stream`] positioned past the handshake and
 /// ready for bidirectional Mirage session data.
 ///
-/// A repeated `request_salt` seen within [`REPLAY_TTL_SECS`] is dropped exactly
+/// A repeated `request_salt` seen within `REPLAY_TTL_SECS` is dropped exactly
 /// like a failed AEAD tag (audit #10): [`TransportError::Auth`], no server
 /// response written, so a replayer cannot draw the confirming reply. This
 /// overload uses a process-wide default replay set; use

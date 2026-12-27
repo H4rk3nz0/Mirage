@@ -38,6 +38,7 @@
 //!   "bind": "0.0.0.0:8443",
 //!   "bridge_x25519_sk_hex": "...64 hex...",
 //!   "bridge_ed25519_pk_hex": "...64 hex...",
+//!   "bridge_ed25519_sk_hex": "...matching 64 hex seed...",
 //!   "operator_ed25519_pk_hex": "...64 hex...",
 //!   "replay_capacity": 65536,
 //!   "handshake_timeout_secs": 10,
@@ -72,8 +73,12 @@ use mirage_bridge::{
     GatekeeperConfig, HeartbeatConfig, LivePeerTracker, PeerDistressMap, SessionNextHopDialer,
     SessionTask, SessionTaskConfig,
 };
+use mirage_common::cli::{self, ConfigArgs, Mode, Role};
+use mirage_common::config_check::{self, Failure as CheckFailure, Summary as CheckSummary};
 use mirage_common::process_hardening::harden_process;
+use mirage_crypto::ed25519_dalek::{SigningKey, VerifyingKey};
 use mirage_crypto::x25519_dalek::{PublicKey, StaticSecret};
+use mirage_crypto::zeroize::{Zeroize, Zeroizing};
 use mirage_discovery::claim::{
     ClaimRequest, ClaimResponse, CLAIM_MAGIC_HOSTNAME, CLAIM_MAGIC_PORT,
     CLAIM_STATUS_ALREADY_CLAIMED, CLAIM_STATUS_CAPACITY, CLAIM_STATUS_INTERNAL, CLAIM_STATUS_OK,
@@ -121,6 +126,9 @@ use tracing::{debug, error, info, warn};
 struct BridgeConfig {
     /// `host:port` the bridge listens on for client tunnels.
     bind: String,
+    /// Optional operator-selected TCP target for --doctor only.
+    #[serde(default)]
+    doctor_upstream: Option<String>,
     /// Bridge's X25519 static secret (hex, 32 bytes).
     bridge_x25519_sk_hex: String,
     /// Bridge's Ed25519 identity pubkey (hex, 32 bytes). MUST match
@@ -341,7 +349,7 @@ struct BridgeConfig {
     /// ride the one authenticated session, each opening a target via a mux
     /// `Begin` frame. This is what lets one browser (100-300 parallel
     /// connections) hold O(1) per-IP concurrency slots + O(1) handshakes/tokens
-    /// instead of O(connections). Clients **must** have `mux_enabled: true`
+    /// instead of O(connections). Clients **must** have `stream_mux_enabled: true`
     /// too. Legacy single-request SOCKS sessions (`0x05` first byte) are
     /// unaffected and still accepted, so this is backward compatible. (Named
     /// `stream_mux_enabled` to avoid collision with `mux_enabled`, which gates
@@ -884,7 +892,7 @@ fn parse_relay_peers(peers: &[RelayPeerConfig]) -> RelayMesh {
     let mut authorized_keys = std::collections::HashSet::new();
     for p in peers {
         let Ok(pk_bytes) = hex::decode(&p.bridge_x25519_pk) else {
-            warn!(pk = %p.bridge_x25519_pk, "relay_peer: bad hex pubkey; skipping");
+            warn!("relay_peer: bad hex pubkey; skipping");
             continue;
         };
         let Ok(pk): Result<[u8; 32], _> = pk_bytes.try_into() else {
@@ -1022,6 +1030,22 @@ fn plog(peer: &std::net::SocketAddr) -> String {
     client_log_label(key, peer.ip())
 }
 
+// SOCKS5 connect errors include the original host and port. Sanitize before
+// propagating them too, as the outer carrier task logs its returned error.
+fn socks_failure(error: &mirage_socks5::Socks5Error, anonymize: bool) -> String {
+    use mirage_socks5::Socks5Error;
+    if !anonymize {
+        return error.to_string();
+    }
+    match error {
+        Socks5Error::Connect(_) => "upstream connection failed".into(),
+        Socks5Error::Resolve(_) => "name resolution failed".into(),
+        Socks5Error::Io(e) => format!("I/O failure ({:?})", e.kind()),
+        // The remaining variants hold static messages or protocol codes.
+        _ => error.to_string(),
+    }
+}
+
 fn client_log_label(key: &[u8; 32], ip: std::net::IpAddr) -> String {
     let digest = mirage_crypto::blake3::keyed_hash(key, ip.to_string().as_bytes());
     format!("client-{}", hex::encode(&digest.as_bytes()[..16]))
@@ -1081,14 +1105,154 @@ fn default_admin_service() -> String {
     "mirage-bridge".to_string()
 }
 
+struct CarrierCredentials {
+    ss_psk: Option<[u8; 32]>,
+    vless_uuid: Option<[u8; 16]>,
+    obfs_secret: Option<[u8; 32]>,
+}
+
+// Session tasks share a single identity. Only the services that issue
+// signatures need the signing key.
+struct BridgeCredentials {
+    keys: Arc<BridgeKeys>,
+    signing_key: Option<SigningKey>,
+    carriers: CarrierCredentials,
+}
+
 impl BridgeConfig {
+    // Use the same decoding for offline checks, admin edits and startup.
+    // Never include user-supplied key material in a diagnostic.
+    fn carrier_credentials(&self) -> Result<CarrierCredentials, String> {
+        let ss_psk = self
+            .ss2022_psk_hex
+            .as_deref()
+            .map(|s| decode_key32(s, "ss2022_psk_hex"))
+            .transpose()?;
+        let vless_uuid = self
+            .vless_uuid_hex
+            .as_deref()
+            .map(|s| {
+                let mut bytes = [0; 16];
+                hex::decode_to_slice(s.trim().replace('-', ""), &mut bytes)
+                    .map_err(|_| "vless_uuid_hex requires a 16-byte UUID")?;
+                Ok::<_, String>(bytes)
+            })
+            .transpose()?;
+        let obfs_secret = self
+            .quic_obfs_secret_hex
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| decode_key32(s, "quic_obfs_secret_hex"))
+            .transpose()?;
+        Ok(CarrierCredentials {
+            ss_psk,
+            vless_uuid,
+            obfs_secret,
+        })
+    }
+
     /// Validate an arbitrary JSON value as a `BridgeConfig` WITHOUT applying it.
     /// The admin UI calls this to reject a malformed edit before persisting, so a
     /// bad config never fatals the daemon on the next restart.
     pub fn validate_value(v: &serde_json::Value) -> Result<(), String> {
-        serde_json::from_value::<BridgeConfig>(v.clone())
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let mut config = Self::deserialize(v).map_err(cli::config_error)?;
+        config.take_validated_credentials().map(|_| ())
+    }
+
+    // Validate the complete identity before any background tasks start.
+    // Take the encoded secrets out of the long-lived configuration, including
+    // on validation failures. Admin edits have already restored masked secrets.
+    fn take_validated_credentials(&mut self) -> Result<BridgeCredentials, String> {
+        let x_secret = Zeroizing::new(std::mem::take(&mut self.bridge_x25519_sk_hex));
+        let signing_seed = self.bridge_ed25519_sk_hex.take().map(Zeroizing::new);
+        self.validate_settings()?;
+        let bridge_ed25519_pk =
+            decode_verifying_key(&self.bridge_ed25519_pk_hex, "bridge_ed25519_pk_hex")?;
+        let signing_key = match signing_seed {
+            Some(seed) => {
+                let raw = Zeroizing::new(decode_key32(&seed, "bridge_ed25519_sk_hex")?);
+                let key = SigningKey::from_bytes(&raw);
+                if key.verifying_key().to_bytes() != bridge_ed25519_pk {
+                    return Err("bridge_ed25519_sk_hex does not match bridge_ed25519_pk_hex".into());
+                }
+                Some(key)
+            }
+            None if self.refresh_enabled => {
+                return Err("refresh_enabled=true requires bridge_ed25519_sk_hex".into());
+            }
+            None => None,
+        };
+        let operator_ed25519_pk =
+            decode_verifying_key(&self.operator_ed25519_pk_hex, "operator_ed25519_pk_hex")?;
+        let operator_ed25519_pk_prev = self
+            .operator_ed25519_pk_prev_hex
+            .as_deref()
+            .map(|s| decode_verifying_key(s, "operator_ed25519_pk_prev_hex"))
+            .transpose()?;
+        let keys = Arc::new(BridgeKeys {
+            bridge_x25519_sk: decode_key32(&x_secret, "bridge_x25519_sk_hex")?,
+            bridge_ed25519_pk,
+            operator_ed25519_pk,
+            operator_ed25519_pk_prev,
+        });
+        Ok(BridgeCredentials {
+            keys,
+            signing_key,
+            carriers: self.carrier_credentials()?,
+        })
+    }
+
+    // Shared by the admin editor, offline preflight and startup. The TCP
+    // listeners accept DNS names. The UDP and gossip code parses SocketAddr.
+    fn validate_settings(&self) -> Result<(), String> {
+        if self
+            .doctor_upstream
+            .as_deref()
+            .is_some_and(|target| !cli::valid_destination(target))
+        {
+            return Err("doctor_upstream requires a destination host and nonzero port".into());
+        }
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&self.max_concurrent_sessions) {
+            return Err(format!(
+                "max_concurrent_sessions must be between 1 and {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            ));
+        }
+        for (field, addr) in [
+            ("bind", Some(self.bind.as_str())),
+            ("metrics_bind", self.metrics_bind.as_deref()),
+            ("admin_bind", self.admin_bind.as_deref()),
+        ] {
+            if addr.is_some_and(|value| !cli::valid_bind(value)) {
+                return Err(format!("{field} requires a host:port address"));
+            }
+        }
+        let primary_udp =
+            self.h3_enabled || (self.hysteria2_enabled && self.hysteria2_bind.is_none());
+        for (field, addr) in [
+            ("bind for UDP", primary_udp.then_some(self.bind.as_str())),
+            ("gossip_bind", self.gossip_bind.as_deref()),
+            ("hysteria2_bind", self.hysteria2_bind.as_deref()),
+            (
+                "dnstt_bind",
+                self.dnstt_enabled.then_some(self.dnstt_bind.as_str()),
+            ),
+        ] {
+            if addr.is_some_and(|value| value.parse::<std::net::SocketAddr>().is_err()) {
+                return Err(format!(
+                    "{field} requires an IP address and port, e.g. 127.0.0.1:8443 or [::1]:8443"
+                ));
+            }
+        }
+        if self.dnstt_enabled
+            && self
+                .dnstt_domain
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("dnstt_enabled requires dnstt_domain".into());
+        }
+        Ok(())
     }
 }
 
@@ -1282,21 +1446,29 @@ struct BridgeKeys {
     /// Operator's PREVIOUS Ed25519 verifying key, accepted during
     /// a mother-key rotation overlap window (v0.1i).
     operator_ed25519_pk_prev: Option<[u8; 32]>,
-    /// Bridge's Ed25519 signing key. Held only when the operator
-    /// provided `bridge_ed25519_sk_hex`; required to mint refresh
-    /// tokens. `None` disables any feature that needs bridge-side
-    /// Ed25519 signatures.
-    bridge_ed25519_sk: Option<mirage_crypto::ed25519_dalek::SigningKey>,
+}
+
+impl Drop for BridgeKeys {
+    fn drop(&mut self) {
+        self.bridge_x25519_sk.zeroize();
+    }
+}
+
+fn decode_verifying_key(value: &str, field: &'static str) -> Result<[u8; 32], String> {
+    let bytes = decode_key32(value, field)?;
+    let invalid = || format!("{field}: invalid Ed25519 verifying key");
+    let key = VerifyingKey::from_bytes(&bytes).map_err(|_| invalid())?;
+    if key.is_weak() {
+        return Err(invalid());
+    }
+    Ok(bytes)
 }
 
 fn decode_key32(hex_str: &str, name: &'static str) -> Result<[u8; 32], String> {
-    let raw = hex::decode(hex_str.trim()).map_err(|e| format!("{name}: hex decode: {e}"))?;
-    if raw.len() != 32 {
-        return Err(format!("{name}: expected 32 bytes, got {}", raw.len()));
-    }
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&raw);
-    Ok(out)
+    let mut raw = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(hex_str.trim(), &mut raw[..])
+        .map_err(|_| format!("{name}: invalid hex"))?;
+    Ok(*raw)
 }
 
 /// Resolve the QUIC-obfs key (hysteria2 / h3) and a mode label, mirroring the
@@ -1370,32 +1542,42 @@ fn policy_from(config: &BridgeConfig) -> AllowlistPolicy {
     p
 }
 
-/// `--doctor` active self-tests: verify the bridge can reach the internet (else
-/// it cannot proxy) and that any Reality cover hosts are real + reachable (a
-/// fake or unreachable cover is both a fingerprint and breaks the auth-probe
-/// fallback). Prints a report; does not start the bridge.
-async fn bridge_doctor_probes(config: &BridgeConfig) {
+/// Active diagnostics contact only operator-selected destinations.
+async fn bridge_doctor_probes(config: &BridgeConfig) -> bool {
     use tokio::net::TcpStream;
-    let timeout = Duration::from_secs(6);
-    println!();
-    // 1. Upstream internet reachability - the bridge proxies to the internet;
-    //    if it cannot reach it, it cannot serve clients.
-    let upstreams = ["1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"];
-    let mut reachable = false;
-    for u in upstreams {
-        if let Ok(Ok(_)) = tokio::time::timeout(timeout, TcpStream::connect(u)).await {
-            reachable = true;
-            break;
+    // Is the primary bind address actually bindable right now?
+    match tokio::net::TcpListener::bind(&config.bind).await {
+        Ok(l) => {
+            drop(l);
+            println!("  bind port:      available");
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            println!(
+                "  bind port:      needs privileges (expected for ports < 1024; run as \
+                 root or grant CAP_NET_BIND_SERVICE)"
+            );
+        }
+        Err(e) => {
+            println!(
+                "  bind port:      [warn] UNAVAILABLE ({:?}) - stop the conflicting \
+                 listener or change `bind`",
+                e.kind()
+            );
         }
     }
-    if reachable {
-        println!("  upstream:       [ok] internet reachable");
+
+    let timeout = Duration::from_secs(6);
+    println!();
+    let mut healthy = true;
+    if let Some(upstream) = &config.doctor_upstream {
+        if let Ok(Ok(_)) = tokio::time::timeout(timeout, TcpStream::connect(upstream)).await {
+            println!("  upstream:       [ok] configured TCP target reachable");
+        } else {
+            println!("  upstream:       [FAIL] cannot reach doctor_upstream over TCP");
+            healthy = false;
+        }
     } else {
-        println!(
-            "  upstream:       [FAIL] cannot reach the internet (tried {}) - the bridge \
-             cannot proxy; check egress firewall / routing",
-            upstreams.join(", ")
-        );
+        println!("  upstream:       skipped (set doctor_upstream to test a TCP target)");
     }
     // 2. Reality cover-host reachability (only if Reality is configured).
     if config.reality_enabled {
@@ -1406,25 +1588,26 @@ async fn bridge_doctor_probes(config: &BridgeConfig) {
         if covers.is_empty() {
             println!("  reality cover:  (none configured - auth-probe failures are dropped)");
         } else {
-            for c in &covers {
+            for (idx, c) in covers.iter().enumerate() {
                 let target = if c.contains(':') {
                     c.clone()
                 } else {
                     format!("{c}:443")
                 };
-                match tokio::time::timeout(timeout, TcpStream::connect(&target)).await {
-                    Ok(Ok(_)) => println!("  reality cover:  [ok] {c} reachable"),
+                let result = tokio::time::timeout(timeout, TcpStream::connect(&target)).await;
+                healthy &= matches!(result, Ok(Ok(_)));
+                match result {
+                    Ok(Ok(_)) => println!("  reality cover:  [ok] entry[{idx}] reachable"),
                     Ok(Err(e)) => println!(
-                        "  reality cover:  [FAIL] {c} unreachable ({e}) - a real, reachable \
-                         cover site is required for plausible fallback"
+                        "  reality cover:  [FAIL] entry[{idx}] unreachable ({:?})",
+                        e.kind()
                     ),
-                    Err(_) => println!(
-                        "  reality cover:  [FAIL] {c} timed out - use a real, fast cover site"
-                    ),
+                    Err(_) => println!("  reality cover:  [FAIL] entry[{idx}] timed out"),
                 }
             }
         }
     }
+    healthy
 }
 
 /// Apply PARANOID mode + config-driven pacing on the bridge before startup. Paranoid
@@ -1493,7 +1676,6 @@ fn apply_paranoid_bridge(config: &mut BridgeConfig, start_sourcing: bool) {
                     .as_ref()
                     .map_or_else(|| Some(named_budget), |b| b.gb_per_day(Some(named_budget)));
                 tracing::info!(
-                    library = %dir.display(),
                     ceiling_gb_day = ?ceiling,
                     sources = pack.name(),
                     "proteus: no profile configured, sourcing cover automatically"
@@ -1514,7 +1696,6 @@ fn apply_paranoid_bridge(config: &mut BridgeConfig, start_sourcing: bool) {
                 cover_hosts.extend(config.reality_cover_addr.clone());
                 if cover_hosts.len() > 1 {
                     tracing::info!(
-                        recording = %cover_hosts[0],
                         others = cover_hosts.len() - 1,
                         "proteus: target-conditioned cover is recorded for the FIRST cover host \
                          only; sessions using the others wear generic cover, whose shape does \
@@ -1554,7 +1735,6 @@ fn apply_paranoid_bridge(config: &mut BridgeConfig, start_sourcing: bool) {
     if start_sourcing {
         let have = mirage_cover::count_traces(std::path::Path::new(&profile));
         tracing::info!(
-            library = %profile,
             traces = have,
             "proteus: clients MUST also run Proteus with a library, or their sessions will \
              fail outright rather than fall back to unpaced. Clients can pull this bridge's \
@@ -1581,6 +1761,51 @@ fn same_host(a: &str, b: &str) -> bool {
     host_of(a).eq_ignore_ascii_case(host_of(b))
 }
 
+fn read_bridge_config(
+    path: &str,
+    signed_config: Option<&cli::ConfigSignature>,
+) -> Result<BridgeConfig, String> {
+    use mirage_crypto::signing::{read_verified_config, Purpose};
+    let Some(auth) = signed_config else {
+        return cli::read_config(path);
+    };
+    if !mirage_crypto::signing::ENABLED {
+        return Err("--signed-config requires a build with --features experimental-pq".into());
+    }
+    // Parse the authenticated buffer. Reopening the path could race a
+    // replacement between signature verification and deserialization.
+    let verified = read_verified_config(
+        &auth.public_key,
+        &auth.signature,
+        path,
+        Purpose::BridgeConfig,
+    )
+    .map_err(|_| "signed bridge config verification failed")?;
+    let config: BridgeConfig = serde_json::from_slice(&verified).map_err(cli::config_error)?;
+    if config.admin_bind.is_some() {
+        return Err("--signed-config requires admin_bind to be unset".into());
+    }
+    Ok(config)
+}
+
+fn check_bridge_json(args: &ConfigArgs) -> Result<CheckSummary, CheckFailure> {
+    let mut config = read_bridge_config(&args.path, args.signed_config.as_ref())
+        .map_err(|_| CheckFailure::Config)?;
+    if args.admin_bind.is_some() {
+        config.admin_bind.clone_from(&args.admin_bind);
+    }
+    config
+        .take_validated_credentials()
+        .map_err(|_| CheckFailure::Settings)?;
+    apply_paranoid_bridge(&mut config, false);
+    Ok(CheckSummary::new(
+        &config.bind,
+        config.pad_enabled,
+        config.stream_mux_enabled,
+        config.proteus.as_ref().is_some_and(|p| p.is_on()),
+    ))
+}
+
 #[tokio::main]
 async fn main() {
     match harden_process() {
@@ -1598,6 +1823,11 @@ async fn main() {
         }
     }
 
+    // JSON checks must complete before installing a stdout tracing subscriber.
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(code) = config_check::run(Role::Bridge, &argv[1..], check_bridge_json) {
+        std::process::exit(code);
+    }
     // Install the tracing subscriber so the daemon actually emits its
     // operator-facing logs - probe-scan warnings, "duplicate claim attempt -
     // possible invite leak", cohort/gossip events, rate-limit drops. Honors
@@ -1608,8 +1838,19 @@ async fn main() {
     mirage_common::init_tracing();
 
     // Handle flags that must work before a config file exists.
-    let argv: Vec<String> = std::env::args().collect();
+    if matches!(
+        argv.get(1).map(String::as_str),
+        Some("--help" | "-h" | "--version" | "-V" | "--protocol-map")
+    ) && argv.iter().skip(2).any(|arg| arg == "--signed-config")
+    {
+        fatal("--signed-config is only available with a configuration file");
+    }
     match argv.get(1).map(|s| s.as_str()) {
+        Some("--protocol-map") => {
+            mirage_discovery::protocol::write_map(std::io::stdout().lock(), &argv[2..])
+                .unwrap_or_else(|e| fatal(&e.to_string()));
+            return;
+        }
         Some("--version") | Some("-V") => {
             println!("mirage-bridge {}", env!("CARGO_PKG_VERSION"));
             std::process::exit(0);
@@ -1618,65 +1859,48 @@ async fn main() {
             println!(
                 "mirage-bridge {ver}\n\
                  \n\
-                 Usage: mirage-bridge <config.json> [--check-config | --doctor] [--admin-ui [host:port]]\n\
+                 Usage: mirage-bridge [--config] <config.json> [--check-config | --doctor] [--admin-ui [host:port]]\n\
                  \n\
                  Options:\n\
-                   <config.json>     Path to the bridge JSON configuration file.\n\
-                   --check-config    Validate the config file and print a summary without starting the bridge.\n\
-                   --doctor          --check-config PLUS active self-tests: upstream internet\n\
-                                     reachability and reality cover-host reachability.\n\
+                   --config <path>   Path to the bridge JSON configuration file.\n\
+                   --signed-config PUBLIC SIGNATURE\n\
+                                     Verify using the experimental-pq build feature.\n\
+                                     Disable admin_bind and omit --admin-ui in this mode.\n\
+                   --check-config [--json]  Validate offline. JSON omits addresses, paths and credentials.\n\
+                   --doctor          Check port availability and configured Reality hosts.\n\
+                                     Set doctor_upstream to include an active TCP test.\n\
                    --admin-ui [addr] Serve the local operator admin UI. Address is optional and\n\
                                      defaults to 127.0.0.1:3825 (loopback). Pass a value to override,\n\
                                      e.g. --admin-ui 127.0.0.1:9000. Overrides the config's admin_bind.\n\
+                   --protocol-map [--json]  Show static protocol and configuration fields offline.\n\
                    --version, -V     Print version and exit.\n\
                    --help, -h        Print this help and exit.\n\
                  \n\
-                 Generate config with: mirage-keygen --write-bridge-config bridge.json\n\
+                 Run mirage-setup to create matching client and bridge files.\n\
                  See QUICKSTART.md for full setup instructions.",
                 ver = env!("CARGO_PKG_VERSION")
             );
             std::process::exit(0);
         }
-        Some(p) if p.starts_with('-') && p != "--check-config" && p != "--doctor" => {
-            eprintln!("mirage-bridge: unknown flag '{p}'. Try --help.");
-            std::process::exit(2);
-        }
         _ => {}
     }
 
-    mirage_common::init_tracing();
-
-    let config_path = match argv.get(1) {
-        Some(p) => p.clone(),
-        None => {
-            eprintln!("usage: mirage-bridge <config.json>\nTry --help for more information.");
-            std::process::exit(2);
-        }
-    };
-    let check_only = argv
-        .iter()
-        .any(|a| a == "--check-config" || a == "--doctor");
-
-    // `--admin-ui [host:port]` enables the operator admin UI. The address is
-    // OPTIONAL: a bare `--admin-ui` defaults to 127.0.0.1:3825. A value overrides
-    // both the default and the config's `admin_bind`.
-    let admin_ui_cli = argv.iter().position(|a| a == "--admin-ui").map(|i| {
-        argv.get(i + 1)
-            .filter(|v| !v.starts_with('-'))
-            .cloned()
-            .unwrap_or_else(|| "127.0.0.1:3825".to_string())
-    });
-
-    let mut config: BridgeConfig = match std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("read {config_path}: {e}"))
-        .and_then(|s| serde_json::from_str::<BridgeConfig>(&s).map_err(|e| e.to_string()))
-    {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("fatal: config error: {e}");
-            std::process::exit(2);
-        }
-    };
+    let args = ConfigArgs::parse(Role::Bridge, &argv[1..])
+        .unwrap_or_else(|error| fatal(&format!("mirage-bridge: {error}. Try --help.")));
+    let config_path = args.path;
+    let check_only = args.mode != Mode::Run;
+    let mut config = read_bridge_config(&config_path, args.signed_config.as_ref())
+        .unwrap_or_else(|error| fatal(&format!("config error: {error}")));
+    if args.admin_bind.is_some() {
+        config.admin_bind = args.admin_bind;
+    }
+    let BridgeCredentials {
+        keys,
+        signing_key,
+        carriers: credentials,
+    } = config
+        .take_validated_credentials()
+        .unwrap_or_else(|error| fatal(&error));
     // Hidden-service rendezvous routing, if the operator turned it on. Set
     // BEFORE any session spawns, because a session that started without it
     // would silently not offer the service for its whole lifetime.
@@ -1707,7 +1931,6 @@ async fn main() {
     if config.shadow_target.is_none() {
         if let Some(cover) = config.reality_cover_addr.clone() {
             info!(
-                cover = %cover,
                 "shadow_target unset; defaulting it to reality_cover_addr so unauthenticated \
                  probes reach the host this bridge claims to be"
             );
@@ -1749,7 +1972,6 @@ async fn main() {
     if config.http_shadow_target.is_none() {
         if let Some(cover) = config.reality_cover_addr.clone() {
             info!(
-                decoy = %cover,
                 "http_shadow_target unset; defaulting it to reality_cover_addr so failed \
                  HTTP probes are answered by the host this bridge claims to be, at that \
                  host's own distance. Forwarding them to the cover's port 80 instead \
@@ -1766,11 +1988,8 @@ async fn main() {
         config.http_shadow_target.as_deref(),
         config.reality_cover_addr.as_deref(),
     ) {
-        let cover_host = host_of(cover);
         if !same_host(http_sh, cover) {
             warn!(
-                http_shadow_target = %http_sh,
-                cover_host = %cover_host,
                 "http_shadow_target is a different host from reality_cover_addr. Failed HTTP \
                  probes will then pay THAT host's round trip while TLS probes pay the cover \
                  host's, and the difference partitions this bridge's probe classes without \
@@ -1790,8 +2009,6 @@ async fn main() {
             // fix: firing on absence and on the obvious wrongness, but staying
             // silent on the config that is subtly wrong.
             warn!(
-                http_shadow_target = %http_sh,
-                cover = %cover,
                 "http_shadow_target is the cover HOST but a different PORT. Failed HTTP \
                  probes then get that port's response rather than the one the cover \
                  endpoint actually gives - the cover's :80 answers a plaintext GET with \
@@ -1850,7 +2067,6 @@ async fn main() {
                     .is_none_or(|c| !same_host(http_sh, c)) =>
         {
             warn!(
-                target = %http_sh,
                 "http_shadow_target is a TLS endpoint on a host that is NOT the cover. \
                  Pointing it at the cover host's own TLS port is correct - that host \
                  answers a plaintext GET with silence and a FIN, which is what a prober \
@@ -1871,7 +2087,6 @@ async fn main() {
                     .is_none_or(|c| !same_host(http_sh, c)) =>
         {
             warn!(
-                target = %http_sh,
                 "http_shadow_target == shadow_target, and neither is the cover host. \
                  Both probe paths then lead to the same wrong endpoint, so every \
                  unauthenticated probe is answered by a host this bridge does not claim \
@@ -1890,101 +2105,86 @@ async fn main() {
         _ => {}
     }
 
-    let bridge_ed25519_sk = match config.bridge_ed25519_sk_hex.as_deref() {
-        None => None,
-        Some(h) => {
-            let raw = mirage_crypto::zeroize::Zeroizing::new(
-                decode_key32(h, "bridge_ed25519_sk").unwrap_or_else(|e| fatal(&e)),
-            );
-            let sk = mirage_crypto::ed25519_dalek::SigningKey::from_bytes(&raw);
-            // Defense-in-depth: the derived pubkey MUST match the
-            // separately-configured identity pubkey. A mismatch here
-            // means the operator has desynced their config and would
-            // be minting refresh tokens signed by a key clients don't
-            // know.
-            let derived_pk = sk.verifying_key().to_bytes();
-            let configured_pk = decode_key32(&config.bridge_ed25519_pk_hex, "bridge_ed25519_pk")
-                .unwrap_or_else(|e| fatal(&e));
-            if derived_pk != configured_pk {
-                fatal("bridge_ed25519_sk does not match bridge_ed25519_pk");
-            }
-            Some(sk)
-        }
-    };
-    if config.refresh_enabled && bridge_ed25519_sk.is_none() {
-        fatal(
-            "refresh_enabled=true requires bridge_ed25519_sk_hex in config. \
-             Either provide the key or set refresh_enabled=false.",
-        );
-    }
-    let operator_ed25519_pk_prev = config
-        .operator_ed25519_pk_prev_hex
-        .as_deref()
-        .map(|h| decode_key32(h, "operator_ed25519_pk_prev").unwrap_or_else(|e| fatal(&e)));
-    let keys = BridgeKeys {
-        bridge_x25519_sk: decode_key32(&config.bridge_x25519_sk_hex, "bridge_x25519_sk")
-            .unwrap_or_else(|e| fatal(&e)),
-        bridge_ed25519_pk: decode_key32(&config.bridge_ed25519_pk_hex, "bridge_ed25519_pk")
-            .unwrap_or_else(|e| fatal(&e)),
-        operator_ed25519_pk: decode_key32(&config.operator_ed25519_pk_hex, "operator_ed25519_pk")
-            .unwrap_or_else(|e| fatal(&e)),
-        operator_ed25519_pk_prev,
-        bridge_ed25519_sk,
-    };
     if keys.operator_ed25519_pk_prev.is_some() {
         info!("operator key rotation overlap: accepting tokens signed by the previous key");
     }
 
     // --check-config: validate without binding anything.
     if check_only {
-        let bridge_pk_hex = hex::encode(keys.bridge_ed25519_pk);
-        let fingerprint = &bridge_pk_hex[..16];
-        let transports: Vec<&str> = {
-            let mut t = vec!["raw"];
-            if config.reality_enabled {
-                t.push("reality");
-            }
-            if config.obfs_enabled {
-                t.push("obfs-tcp");
-            }
-            if config.ss2022_psk_hex.is_some() {
-                t.push("ss2022");
-            }
-            if config.ws_enabled {
-                t.push("websocket");
-            }
-            if config.webrtc_enabled {
-                t.push("webrtc");
-            }
-            if config.vless_uuid_hex.is_some() {
-                t.push("vless");
-            }
-            if config.hysteria2_bind.is_some() || config.hysteria2_enabled {
-                t.push("hysteria2");
-            }
-            t
-        };
+        // List explicit configuration switches only. The listener mux can
+        // accept additional protocols and a config check never opens it.
+        use mirage_discovery::wire::transport_caps::*;
+        let transports: Vec<_> = [
+            (config.reality_enabled, NAME_REALITY_V2),
+            (config.h3_enabled, NAME_QUIC_MASQUE),
+            (config.webrtc_enabled, NAME_WEBRTC),
+            (config.ss2022_psk_hex.is_some(), NAME_SHADOWSOCKS_2022),
+            (config.obfs_enabled, NAME_OBFS_TCP),
+            (config.ws_enabled, NAME_WS_TUNNEL),
+            (
+                config.hysteria2_bind.is_some() || config.hysteria2_enabled,
+                NAME_HYSTERIA2,
+            ),
+            (config.dnstt_enabled, "dnstt"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
         println!("mirage-bridge config OK");
-        println!("  bind:           {}", config.bind);
-        println!("  bridge pk:      {}...  (first 16 hex chars)", fingerprint);
-        println!("  transports:     {}", transports.join(", "));
-        println!("  max sessions:   {}", config.max_concurrent_sessions);
+        println!("  bind:           {}", cli::listener_scope(&config.bind));
         println!(
-            "  replay log:     {}",
-            config
-                .replay_log_path
-                .as_deref()
-                .unwrap_or("(in-memory only)")
+            "  carrier flags:  {}",
+            if transports.is_empty() {
+                "none".to_owned()
+            } else {
+                transports.join(", ")
+            }
         );
-        if config.gossip_bind.is_some() {
-            println!(
-                "  gossip bind:    {}",
-                config.gossip_bind.as_deref().unwrap_or("")
-            );
+        println!(
+            "  listener mux:   {}",
+            if config.mux_enabled { "on" } else { "off" }
+        );
+        println!(
+            "  VLESS layer:    {}",
+            if config.vless_uuid_hex.is_some() {
+                "on"
+            } else {
+                "off"
+            }
+        );
+        println!("  max sessions:   {}", config.max_concurrent_sessions);
+        let persistence = match config.replay_log_path.as_deref() {
+            Some("") => "in-memory only",
+            Some(_) => "disk (configured path)",
+            None if default_bridge_state_path("replay-log").is_some() => "disk (default path)",
+            None => "in-memory only",
+        };
+        println!("  replay log:     {persistence}");
+        println!(
+            "  client logs:    {}",
+            if config.anonymize_client_logs {
+                "per-run labels"
+            } else {
+                "raw addresses"
+            }
+        );
+        println!(
+            "  target logs:    {}",
+            if config.anonymize_target_logs {
+                "redacted"
+            } else {
+                "raw destinations"
+            }
+        );
+        if let Some(bind) = &config.gossip_bind {
+            println!("  gossip bind:    {}", cli::listener_scope(bind));
             println!("  gossip peers:   {}", config.gossip_peers.len());
         }
-        if let Some(ref m) = config.metrics_bind {
-            println!("  metrics:        http://{m}/metrics");
+        if let Some(bind) = &config.admin_bind {
+            println!("  admin bind:     {}", cli::listener_scope(bind));
+        }
+        if let Some(bind) = &config.metrics_bind {
+            println!("  metrics:        {}", cli::listener_scope(bind));
         }
         // These toggles MUST match the client's settings (symmetric protocols);
         // surface them so a mismatched pair is easy to spot.
@@ -2008,50 +2208,32 @@ async fn main() {
             Some(mode) => {
                 let (source, count) = match config.proteus_profile.as_deref() {
                     Some(p) => (
-                        p.to_string(),
+                        "pinned",
                         mirage_cover::count_traces(std::path::Path::new(p)),
                     ),
                     None => {
                         let d = mirage_cover::default_library_dir();
                         let n = mirage_cover::count_traces(&d);
-                        (format!("{} (self-sourced)", d.display()), n)
+                        ("self-sourced", n)
                     }
                 };
                 println!("  proteus:        {mode} (client must match)");
-                println!("  proteus cover:  {count} traces in {source}");
+                println!("  proteus cover:  {count} traces ({source})");
+                if config.proteus_profile.is_none() {
+                    println!("                  automatic recording can contact external sites directly at runtime");
+                }
                 if count == 0 {
                     println!(
-                        "                  none yet - sessions run UNPACED until the first \
-                         trace lands"
+                        "                  no traces yet - a paced session may fail until traces are available"
                     );
                 }
             }
             None => println!("  proteus:        off (client must match)"),
         }
-        // Is the primary bind address actually bindable right now?
-        match tokio::net::TcpListener::bind(&config.bind).await {
-            Ok(l) => {
-                drop(l);
-                println!("  bind port:      available");
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                println!(
-                    "  bind port:      needs privileges (expected for ports < 1024; run as \
-                     root or grant CAP_NET_BIND_SERVICE)"
-                );
-            }
-            Err(e) => {
-                println!(
-                    "  bind port:      [warn] UNAVAILABLE ({e}) - stop the conflicting \
-                     listener or change `bind`"
-                );
-            }
+        if args.mode == Mode::Doctor && !bridge_doctor_probes(&config).await {
+            std::process::exit(1);
         }
-        // `--doctor`: active network self-tests beyond static validation.
-        if argv.iter().any(|a| a == "--doctor") {
-            bridge_doctor_probes(&config).await;
-        }
-        std::process::exit(0);
+        return;
     }
 
     // Deprecation warning: obfs_bind is now ignored. obfs-tcp is
@@ -2099,11 +2281,10 @@ async fn main() {
             .map(|d| d.as_secs())
             .unwrap_or_else(|_| fatal("bridge clock is before UNIX_EPOCH; refusing to start"));
         let log = mirage_discovery::PersistentReplayLog::open(path, config.replay_log_fsync)
-            .unwrap_or_else(|e| fatal(&format!("replay log open {path}: {e}")));
+            .unwrap_or_else(|e| fatal(&format!("replay log open: {e}")));
         let rs = SyncReplaySet::with_log(config.replay_capacity, log, now_unix)
             .unwrap_or_else(|e| fatal(&format!("replay log restore: {e}")));
         info!(
-            path = %path,
             fsync = config.replay_log_fsync,
             restored = rs.len(),
             "replay log: disk-backed mode engaged"
@@ -2154,7 +2335,10 @@ async fn main() {
     // can't be parlayed into an unlimited chain of refresh tokens.
     let refresh = Arc::new(RefreshState::new(
         config.refresh_enabled,
-        keys.bridge_ed25519_sk.clone(),
+        signing_key
+            .as_ref()
+            .filter(|_| config.refresh_enabled)
+            .cloned(),
         config.refresh_per_root_cap,
         Duration::from_secs(config.refresh_ttl_seconds),
     ));
@@ -2198,7 +2382,7 @@ async fn main() {
     // the metrics object is constructed (metrics is built after gossip setup).
     let gossip_handle: Option<Arc<dyn mirage_discovery::cohort_gossip::CohortGossip>>;
     if let Some(ref gossip_bind_str) = config.gossip_bind.clone() {
-        if let Some(ref bridge_ed_sk) = keys.bridge_ed25519_sk {
+        if let Some(ref bridge_ed_sk) = signing_key {
             use mirage_bridge::{spawn_gossip_to_distress_map, spawn_gossip_to_live_tracker};
             use mirage_discovery::cohort_gossip::CohortGossip;
             use mirage_discovery::{TcpCohortGossip, TcpCohortGossipConfig};
@@ -2208,7 +2392,7 @@ async fn main() {
             let gossip_bind_addr: std::net::SocketAddr = match gossip_bind_str.parse() {
                 Ok(a) => a,
                 Err(e) => {
-                    fatal(&format!("gossip_bind {gossip_bind_str:?}: {e}"));
+                    fatal(&format!("gossip_bind: {e}"));
                 }
             };
 
@@ -2223,7 +2407,7 @@ async fn main() {
                         authorized.insert(pk);
                     }
                     Err(e) => {
-                        warn!(pk_hex = %pk_hex, error = %e, "gossip: bad peer pk; skipping");
+                        warn!(error = %e, "gossip: bad peer pk; skipping");
                     }
                 }
             }
@@ -2233,7 +2417,7 @@ async fn main() {
             for addr_str in &config.gossip_peers {
                 match addr_str.to_socket_addrs().map(|mut it| it.next()) {
                     Ok(Some(a)) => peer_addrs.push(a),
-                    _ => warn!(addr = %addr_str, "gossip: peer address failed to resolve"),
+                    _ => warn!("gossip: peer address failed to resolve"),
                 }
             }
 
@@ -2253,7 +2437,7 @@ async fn main() {
             {
                 Ok((gossip_tcp, gossip_addr)) => {
                     info!(
-                        bind = %gossip_addr,
+                        scope = cli::listener_scope(&gossip_addr.to_string()),
                         authorized_pks = config.gossip_authorized_peer_pks.len() + 1,
                         "cohort gossip: P2P transport bound"
                     );
@@ -2265,7 +2449,7 @@ async fn main() {
                     // operator explicitly acknowledged the risk.
                     if !config.gossip_bind_public_ok && is_public_bind_addr(&gossip_bind_addr) {
                         tracing::warn!(
-                            gossip_bind = %gossip_bind_addr,
+                            scope = cli::listener_scope(&gossip_bind_addr.to_string()),
                             "gossip port is bound to a public address; firewall to cohort peer IPs only. \
                              The gossip TCP listener has no authentication layer - exposure risks connection flooding. \
                              See QUICKSTART.md \"Security notes for alpha operators\" for details."
@@ -2414,7 +2598,7 @@ async fn main() {
                 }
                 Err(e) => {
                     warn!(
-                        bind = %gossip_bind_str,
+                        scope = cli::listener_scope(gossip_bind_str),
                         error = %e,
                         "cohort gossip: bind failed; running without cooperation stack"
                     );
@@ -2453,6 +2637,9 @@ async fn main() {
         gossip_handle = None;
     }
 
+    // Signing services now own their copies. Release the startup copy.
+    drop(signing_key);
+
     // Reality carrier setup (optional).
     let reality_cfg = if config.reality_enabled {
         // Build the cover-pool: concatenate the legacy single
@@ -2473,7 +2660,7 @@ async fn main() {
         // sets a real, high-traffic host they actually front. This turns the
         // keygen sample's `REPLACE-WITH-REAL-CDN-HOST.invalid` sentinel into a
         // clear error instead of a silent empty cover pool.
-        for entry in &raw_entries {
+        for (idx, entry) in raw_entries.iter().enumerate() {
             let host = entry.rsplit_once(':').map_or(entry.as_str(), |(h, _)| h);
             if host.contains("REPLACE-WITH")
                 || host.eq_ignore_ascii_case("www.example.com")
@@ -2483,7 +2670,7 @@ async fn main() {
                     .is_some_and(|(_, tld)| tld.eq_ignore_ascii_case("invalid"))
             {
                 fatal(&format!(
-                    "reality_cover_addr {entry:?} is a placeholder - set a real, \
+                    "reality_cover_addr entry[{idx}] is a placeholder - set a real, \
                      high-traffic CDN/host you actually front before starting the bridge"
                 ));
             }
@@ -2494,7 +2681,7 @@ async fn main() {
         // would fetch a different cert and mis-size the padding target.
         let mut cover_hosts: Vec<(std::net::SocketAddr, String)> =
             Vec::with_capacity(raw_entries.len());
-        for entry in &raw_entries {
+        for (idx, entry) in raw_entries.iter().enumerate() {
             match entry.to_socket_addrs_first() {
                 Ok(addr) => {
                     cover_pool.push(addr);
@@ -2505,7 +2692,7 @@ async fn main() {
                     cover_hosts.push((addr, host));
                 }
                 Err(e) => {
-                    warn!(entry = %entry, error = %e, "reality_cover_addrs: skipping entry that failed to resolve");
+                    warn!(idx, error = %e, "reality_cover_addrs: skipping entry that failed to resolve");
                 }
             }
         }
@@ -2579,31 +2766,11 @@ async fn main() {
             let sk = StaticSecret::from(keys.bridge_x25519_sk);
             *PublicKey::from(&sk).as_bytes()
         };
-        let ss_psk = config.ss2022_psk_hex.as_deref().map(|hex_str| {
-            let mut bytes = [0u8; 32];
-            hex::decode_to_slice(hex_str.trim(), &mut bytes)
-                .expect("valid ss2022_psk_hex (32-byte hex)");
-            bytes
-        });
-        let vless_uuid = config.vless_uuid_hex.as_deref().map(|hex_str| {
-            // Accept both plain 32-char hex and standard UUID format
-            // (with dashes: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
-            // Strip hyphens first so both forms parse identically.
-            let normalized: String = hex_str.trim().chars().filter(|&c| c != '-').collect();
-            let raw = hex::decode(&normalized)
-                .expect("valid vless_uuid_hex (hex with or without dashes)");
-            raw.try_into()
-                .expect("vless_uuid_hex must be exactly 16 bytes after dash-stripping")
-        });
-        // #9: the raw per-bridge obfs secret (same value embedded in invites as
-        // INVITE_EXT_QUIC_OBFS_SECRET). When present, obfs-tcp knocks are
-        // verified against the secret-keyed tag, so a pubkey-only prober cannot
-        // forge one. A malformed value falls through to pubkey verification.
-        let obfs_secret: Option<[u8; 32]> = config
-            .quic_obfs_secret_hex
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .and_then(|hex| decode_key32(hex, "quic_obfs_secret_hex").ok());
+        let CarrierCredentials {
+            ss_psk,
+            vless_uuid,
+            obfs_secret,
+        } = credentials;
         Some(Arc::new(MuxConfig {
             bridge_static_pk: bridge_x_pk_for_mux,
             obfs_secret,
@@ -2654,12 +2821,15 @@ async fn main() {
     if let Some(bind) = config.metrics_bind.clone() {
         let listener = TcpListener::bind(&bind)
             .await
-            .unwrap_or_else(|e| fatal(&format!("metrics bind {bind}: {e}")));
+            .unwrap_or_else(|e| fatal(&format!("metrics bind failed ({:?})", e.kind())));
         let addr = listener
             .local_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| bind.clone());
-        info!(bind = %addr, "metrics endpoint: /metrics");
+        info!(
+            scope = cli::listener_scope(&addr),
+            "metrics endpoint: /metrics"
+        );
         let m = Arc::clone(&metrics);
         let rs_for_metrics = Arc::clone(&replay_set);
         let replay_size_fn: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || {
@@ -2676,7 +2846,7 @@ async fn main() {
     // In-process operator admin UI (opt-in). Reads live counters, edits this
     // config file (secret-preserving, atomic 0600), and can restart the systemd
     // unit. Token-gated; see `admin` module docs.
-    if let Some(bind) = admin_ui_cli.clone().or_else(|| config.admin_bind.clone()) {
+    if let Some(bind) = config.admin_bind.clone() {
         admin::warn_if_public(&bind);
         match TcpListener::bind(&bind).await {
             Ok(listener) => {
@@ -2707,7 +2877,9 @@ async fn main() {
                     }
                 }
             }
-            Err(e) => warn!(addr = %bind, error = %e, "admin UI bind failed; admin UI disabled"),
+            Err(e) => {
+                warn!(scope = cli::listener_scope(&bind), error = ?e.kind(), "admin UI bind failed; admin UI disabled")
+            }
         }
     }
 
@@ -2736,7 +2908,7 @@ async fn main() {
 
     let primary_listener = TcpListener::bind(&config.bind)
         .await
-        .unwrap_or_else(|e| fatal(&format!("bind {}: {e}", config.bind)));
+        .unwrap_or_else(|e| fatal(&format!("bind failed ({:?})", e.kind())));
 
     // Info-hash-derived port multi-bind (v0.1o, A35).
     // When the operator configures both `derived_port_base` and
@@ -2786,9 +2958,8 @@ async fn main() {
         "raw"
     };
     let hysteria2_active = config.hysteria2_bind.is_some() || config.hysteria2_enabled;
-    let bridge_pk_fingerprint = &hex::encode(keys.bridge_ed25519_pk)[..16];
     info!(
-        bind = %config.bind,
+        scope = cli::listener_scope(&config.bind),
         replay_capacity = config.replay_capacity,
         max_concurrent_sessions = config.max_concurrent_sessions,
         allow_loopback = config.allow_loopback_targets,
@@ -2797,7 +2968,7 @@ async fn main() {
         transport = transport_mode,
         hysteria2 = hysteria2_active,
         circuit_relay = config.circuit_relay_enabled,
-        bridge_pk = %bridge_pk_fingerprint,
+        anonymize_client_logs = config.anonymize_client_logs,
         "mirage-bridge: accepting SOCKS5-over-Mirage sessions"
     );
     if !anonymize_target_logs {
@@ -2881,7 +3052,7 @@ async fn main() {
                 Some(a)
             }
             Err(e) => {
-                error!(addr = %explicit, error = %e, "hysteria2_bind: invalid address; Hysteria2 disabled");
+                error!(error = %e, "hysteria2_bind: invalid address; Hysteria2 disabled");
                 None
             }
         }
@@ -2889,7 +3060,6 @@ async fn main() {
         match config.bind.parse::<std::net::SocketAddr>() {
             Ok(a) => {
                 info!(
-                    addr = %a,
                     "hysteria2: sharing port with primary TCP listener (UDP - looks like HTTP/3)"
                 );
                 Some(a)
@@ -2939,10 +3109,13 @@ async fn main() {
         // Plain QUIC evades that but re-exposes the quinn!=Chrome fingerprint +
         // self-signed-cert active-probe oracle; must match the client's flag.
         let h2_obfs_key_opt = if config.quic_obfs_disable {
-            warn!(addr = %h2_bind_addr, "hysteria2: Salamander obfs DISABLED (quic_obfs_disable) - \
+            warn!(
+                scope = cli::listener_scope(&h2_bind_addr.to_string()),
+                "hysteria2: Salamander obfs DISABLED (quic_obfs_disable) - \
                    plain parseable QUIC. Evades the Wu entropy classifier but re-exposes the \
                    quinn!=Chrome QUIC fingerprint + a self-signed-cert probe oracle: front this \
-                   bridge with a real CA-cert origin. The CLIENT must also set quic_obfs_disable.");
+                   bridge with a real CA-cert origin. The CLIENT must also set quic_obfs_disable."
+            );
             None
         } else {
             Some(h2_obfs_key)
@@ -2980,7 +3153,7 @@ async fn main() {
         h2_bind_addrs.extend(h2_derived);
         for h2_bind_addr in h2_bind_addrs {
             let h2_cfg = h2_cfg.clone();
-            let keys_h2 = Arc::new(keys_to_copy(&keys));
+            let keys_h2 = Arc::clone(&keys);
             let replay_h2 = Arc::clone(&replay_set);
             let policy_h2 = Arc::clone(&policy);
             let cohort_h2 = Arc::clone(&cohort);
@@ -2992,16 +3165,23 @@ async fn main() {
             let session_sem_h2 = Arc::clone(&session_semaphore);
             let peer_limiter_h2 = Arc::clone(&peer_limiter);
             let pad_cfg_h2 = pad_config.clone();
-            info!(addr = %h2_bind_addr, obfs = h2_obfs_mode, "hysteria2: QUIC listener starting");
+            info!(
+                scope = cli::listener_scope(&h2_bind_addr.to_string()),
+                obfs = h2_obfs_mode,
+                "hysteria2: QUIC listener starting"
+            );
             tokio::spawn(async move {
                 let server = match Hysteria2Server::bind(&h2_cfg, h2_bind_addr) {
                     Ok(s) => s,
                     Err(e) => {
-                        error!(addr = %h2_bind_addr, error = %e, "hysteria2: bind failed");
+                        error!(scope = cli::listener_scope(&h2_bind_addr.to_string()), error = %e, "hysteria2: bind failed");
                         return;
                     }
                 };
-                info!(addr = %h2_bind_addr, "hysteria2: QUIC endpoint bound");
+                info!(
+                    scope = cli::listener_scope(&h2_bind_addr.to_string()),
+                    "hysteria2: QUIC endpoint bound"
+                );
                 loop {
                     match server.accept_one(handshake_timeout).await {
                         None => {
@@ -3108,7 +3288,7 @@ async fn main() {
     if config.h3_enabled {
         match config.bind.parse::<std::net::SocketAddr>() {
             Ok(h3_addr) => {
-                let keys_h3 = Arc::new(keys_to_copy(&keys));
+                let keys_h3 = Arc::clone(&keys);
                 let replay_h3 = Arc::clone(&replay_set);
                 let policy_h3 = Arc::clone(&policy);
                 let cohort_h3 = Arc::clone(&cohort);
@@ -3138,10 +3318,14 @@ async fn main() {
                     config.quic_obfs_secret_hex.as_deref(),
                     &bridge_x_pk_h3,
                 );
-                info!(addr = %h3_addr, hostname = %h3_hostname, obfs = h3_obfs_mode, "h3: QUIC/HTTP3 listener starting");
+                info!(
+                    scope = cli::listener_scope(&h3_addr.to_string()),
+                    obfs = h3_obfs_mode,
+                    "h3: QUIC/HTTP3 listener starting"
+                );
                 // red-team #9: same Salamander-vs-plain-QUIC toggle as hysteria2.
                 let h3_obfs_key_opt = if config.quic_obfs_disable {
-                    warn!(addr = %h3_addr, "h3: Salamander obfs DISABLED (quic_obfs_disable) - plain \
+                    warn!(scope = cli::listener_scope(&h3_addr.to_string()), "h3: Salamander obfs DISABLED (quic_obfs_disable) - plain \
                            parseable QUIC; re-exposes the quinn!=Chrome fingerprint + probe oracle, \
                            front with a real CA-cert origin. The CLIENT must also set the flag.");
                     None
@@ -3156,11 +3340,14 @@ async fn main() {
                     ) {
                         Ok(e) => e,
                         Err(e) => {
-                            error!(addr = %h3_addr, error = %e, "h3: bind failed");
+                            error!(scope = cli::listener_scope(&h3_addr.to_string()), error = %e, "h3: bind failed");
                             return;
                         }
                     };
-                    info!(addr = %h3_addr, "h3: QUIC endpoint bound");
+                    info!(
+                        scope = cli::listener_scope(&h3_addr.to_string()),
+                        "h3: QUIC endpoint bound"
+                    );
                     loop {
                         let incoming = match endpoint.accept().await {
                             Some(i) => i,
@@ -3281,7 +3468,7 @@ async fn main() {
             config.dnstt_bind.parse::<std::net::SocketAddr>(),
         ) {
             (Some(dnstt_domain), Ok(dnstt_addr)) => {
-                let keys_d = Arc::new(keys_to_copy(&keys));
+                let keys_d = Arc::clone(&keys);
                 let replay_d = Arc::clone(&replay_set);
                 let policy_d = Arc::clone(&policy);
                 let cohort_d = Arc::clone(&cohort);
@@ -3293,16 +3480,22 @@ async fn main() {
                 let session_sem_d = Arc::clone(&session_semaphore);
                 let pad_cfg_d = pad_config.clone();
                 let circuit_relay_d = config.circuit_relay_enabled;
-                info!(addr = %dnstt_addr, domain = %dnstt_domain, "dnstt: DNS-tunnel listener starting");
+                info!(
+                    scope = cli::listener_scope(&dnstt_addr.to_string()),
+                    "dnstt: DNS-tunnel listener starting"
+                );
                 tokio::spawn(async move {
                     let socket = match tokio::net::UdpSocket::bind(dnstt_addr).await {
                         Ok(s) => Arc::new(s),
                         Err(e) => {
-                            error!(addr = %dnstt_addr, error = %e, "dnstt: bind failed");
+                            error!(scope = cli::listener_scope(&dnstt_addr.to_string()), error = %e, "dnstt: bind failed");
                             return;
                         }
                     };
-                    info!(addr = %dnstt_addr, "dnstt: UDP listener bound");
+                    info!(
+                        scope = cli::listener_scope(&dnstt_addr.to_string()),
+                        "dnstt: UDP listener bound"
+                    );
                     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
                     let serve_sock = Arc::clone(&socket);
                     let dom = dnstt_domain.clone();
@@ -3435,7 +3628,7 @@ async fn main() {
         };
 
         let replay = Arc::clone(&replay_set);
-        let keys_copy = Arc::new(keys_to_copy(&keys));
+        let keys_copy = Arc::clone(&keys);
         let policy = Arc::clone(&policy);
         let reality = reality_cfg.clone();
         let mux_cfg = mux_cfg_opt.clone();
@@ -4142,12 +4335,11 @@ async fn probe_cover_flight_targets(
     }
     let mut map = std::collections::HashMap::new();
     while let Some(res) = set.join_next().await {
-        if let Ok((addr, host, len, records)) = res {
+        if let Ok((addr, _host, len, records)) = res {
             // Multiple hostnames may resolve to the same IP; keep the first probe.
             let n_records = records.len();
             if map.insert(addr, (len, records)).is_none() {
                 info!(
-                    cover = %host,
                     flight_wire_len = len,
                     records = n_records,
                     "reality: cover flight profiled"
@@ -4367,7 +4559,11 @@ async fn setup_derived_listeners(config: &BridgeConfig) -> Vec<(u16, TcpListener
         let bind = format!("{bind_host}:{port}");
         match TcpListener::bind(&bind).await {
             Ok(l) => {
-                info!(epoch, port, bind = %bind, "derived-port listener engaged");
+                info!(
+                    epoch,
+                    scope = cli::listener_scope(&bind),
+                    "derived-port listener engaged"
+                );
                 out.push((port, l));
             }
             Err(e) => {
@@ -4376,8 +4572,7 @@ async fn setup_derived_listeners(config: &BridgeConfig) -> Vec<(u16, TcpListener
                 // know the explicit endpoint.
                 warn!(
                     epoch,
-                    port,
-                    bind = %bind,
+                    scope = cli::listener_scope(&bind),
                     error = %e,
                     "derived-port bind failed (port collision?); skipping"
                 );
@@ -4465,7 +4660,7 @@ async fn fetch_cover_leaf_cert_der(target: &str) -> Result<Vec<u8>, String> {
 
     let (host, _port) = target
         .rsplit_once(':')
-        .ok_or_else(|| format!("reality_cover_addr {target:?} must be host:port"))?;
+        .ok_or_else(|| "reality_cover_addr must be host:port".to_string())?;
     if host.is_empty() {
         return Err("reality_cover_addr has an empty host".to_string());
     }
@@ -4477,17 +4672,17 @@ async fn fetch_cover_leaf_cert_der(target: &str) -> Result<Vec<u8>, String> {
     let connector = TlsConnector::from(Arc::new(cfg));
     let server_name: rustls::pki_types::ServerName<'static> =
         rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| format!("invalid cover SNI {host:?}: {e}"))?;
+            .map_err(|e| format!("invalid cover SNI: {e}"))?;
     let dur = Duration::from_secs(10);
     let tcp = tokio::time::timeout(dur, TcpStream::connect(target))
         .await
-        .map_err(|_| format!("cover cert fetch: connect {target} timed out"))?
-        .map_err(|e| format!("cover cert fetch: connect {target}: {e}"))?;
+        .map_err(|_| "cover cert fetch: connect timed out".to_string())?
+        .map_err(|e| format!("cover cert fetch: connect failed ({:?})", e.kind()))?;
     tcp.set_nodelay(true).ok();
     let mut tls = tokio::time::timeout(dur, connector.connect(server_name, tcp))
         .await
         .map_err(|_| "cover cert fetch: TLS handshake timed out".to_string())?
-        .map_err(|e| format!("cover cert fetch: TLS handshake: {e}"))?;
+        .map_err(|e| format!("cover cert fetch: TLS handshake failed ({:?})", e.kind()))?;
     let leaf_der: Vec<u8> = {
         let (_io, conn) = tls.get_ref();
         let certs = conn
@@ -4512,8 +4707,6 @@ async fn fetch_cover_leaf_cert_der(target: &str) -> Result<Vec<u8>, String> {
 async fn load_tls_identity(
     config: &BridgeConfig,
 ) -> Result<Option<mirage_transport_reality::TlsIdentity>, String> {
-    use mirage_crypto::zeroize::Zeroizing;
-
     match config.reality_tls_mode.as_deref() {
         None | Some("") | Some("ephemeral") => Ok(None),
         Some("borrow") => {
@@ -4548,7 +4741,8 @@ async fn load_tls_identity(
                 "reality: borrowed cover leaf cert (passive cert-comparison parity)"
             );
             let raw = Zeroizing::new(
-                hex::decode(sk_hex.trim()).map_err(|e| format!("signing sk hex: {e}"))?,
+                hex::decode(sk_hex.trim())
+                    .map_err(|_| "reality_tls_signing_sk_hex: invalid hex")?,
             );
             if raw.len() != 32 {
                 return Err(format!("signing sk: expected 32 bytes, got {}", raw.len()));
@@ -4572,18 +4766,19 @@ async fn load_tls_identity(
                 })?;
             // Cap the cert file size before reading so a misconfigured
             // path cannot OOM the bridge at startup.
-            let meta =
-                std::fs::metadata(cert_path).map_err(|e| format!("stat {cert_path}: {e}"))?;
+            let meta = std::fs::metadata(cert_path)
+                .map_err(|e| format!("stat reality_tls_cert_der_path: {:?}", e.kind()))?;
             if meta.len() > MAX_REALITY_CERT_DER_BYTES {
                 return Err(format!(
-                    "{cert_path}: cert DER exceeds {MAX_REALITY_CERT_DER_BYTES}-byte cap ({} bytes)",
+                    "reality_tls_cert_der_path: cert DER exceeds {MAX_REALITY_CERT_DER_BYTES}-byte cap ({} bytes)",
                     meta.len()
                 ));
             }
-            let cert_der =
-                std::fs::read(cert_path).map_err(|e| format!("read {cert_path}: {e}"))?;
+            let cert_der = std::fs::read(cert_path)
+                .map_err(|e| format!("read reality_tls_cert_der_path: {:?}", e.kind()))?;
             let raw = Zeroizing::new(
-                hex::decode(sk_hex.trim()).map_err(|e| format!("signing sk hex: {e}"))?,
+                hex::decode(sk_hex.trim())
+                    .map_err(|_| "reality_tls_signing_sk_hex: invalid hex")?,
             );
             if raw.len() != 32 {
                 return Err(format!("signing sk: expected 32 bytes, got {}", raw.len()));
@@ -4596,7 +4791,7 @@ async fn load_tls_identity(
                 signing_key,
             }))
         }
-        Some(other) => Err(format!("unknown reality_tls_mode: {other}")),
+        Some(_) => Err("unknown reality_tls_mode: expected ephemeral, borrow or pinned".into()),
     }
 }
 
@@ -4609,24 +4804,8 @@ impl ToSocketAddrsFirst for str {
     fn to_socket_addrs_first(&self) -> Result<std::net::SocketAddr, String> {
         use std::net::ToSocketAddrs;
         self.to_socket_addrs()
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("{:?}", e.kind()))
             .and_then(|mut it| it.next().ok_or_else(|| "no addresses resolved".to_string()))
-    }
-}
-
-struct KeysCopy {
-    bridge_x25519_sk: [u8; 32],
-    bridge_ed25519_pk: [u8; 32],
-    operator_ed25519_pk: [u8; 32],
-    operator_ed25519_pk_prev: Option<[u8; 32]>,
-}
-
-fn keys_to_copy(k: &BridgeKeys) -> KeysCopy {
-    KeysCopy {
-        bridge_x25519_sk: k.bridge_x25519_sk,
-        bridge_ed25519_pk: k.bridge_ed25519_pk,
-        operator_ed25519_pk_prev: k.operator_ed25519_pk_prev,
-        operator_ed25519_pk: k.operator_ed25519_pk,
     }
 }
 
@@ -4635,7 +4814,7 @@ fn keys_to_copy(k: &BridgeKeys) -> KeysCopy {
 async fn handle_session_raw(
     client_sock: TcpStream,
     peer: std::net::SocketAddr,
-    keys: Arc<KeysCopy>,
+    keys: Arc<BridgeKeys>,
     replay: Arc<SyncReplaySet>,
     handshake_timeout: Duration,
     policy: Arc<AllowlistPolicy>,
@@ -4677,7 +4856,7 @@ async fn handle_session_raw(
 async fn handle_session_reality(
     client_sock: TcpStream,
     peer: std::net::SocketAddr,
-    keys: Arc<KeysCopy>,
+    keys: Arc<BridgeKeys>,
     replay: Arc<SyncReplaySet>,
     handshake_timeout: Duration,
     policy: Arc<AllowlistPolicy>,
@@ -4840,8 +5019,12 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     info!(client = %plog(&peer), "mux carrier session established");
-    let (_conn, mut acceptor) =
-        MuxConnection::new(session, StreamRole::Responder, MuxPolicy::default());
+    // Give uploads the same bounded receive-credit reserve as downloads.
+    let (_conn, mut acceptor) = if mirage_transport_reality::pacing_active() {
+        MuxConnection::with_receive_reserve(session, StreamRole::Responder, MuxPolicy::default())
+    } else {
+        MuxConnection::new(session, StreamRole::Responder, MuxPolicy::default())
+    };
     while let Some(incoming) = acceptor.accept().await {
         let target = incoming.target().clone();
         let policy = Arc::clone(&policy);
@@ -4898,7 +5081,7 @@ where
 async fn run_authenticated_session(
     client_sock: mirage_transport::DuplexStream,
     peer: std::net::SocketAddr,
-    keys: Arc<KeysCopy>,
+    keys: Arc<BridgeKeys>,
     replay: Arc<SyncReplaySet>,
     handshake_timeout: Duration,
     policy: Arc<AllowlistPolicy>,
@@ -5132,10 +5315,7 @@ async fn run_authenticated_session(
                 t
             }
         };
-        return task
-            .run()
-            .await
-            .map_err(|e| format!("circuit-relay (peer={peer}): {e}"));
+        return task.run().await.map_err(|e| format!("circuit-relay: {e}"));
     }
 
     info!(client = %plog(&peer), "session established; reading client request");
@@ -5239,6 +5419,7 @@ async fn run_authenticated_session(
     let (up, session) = match connect_and_reply(session, &req, &policy, socks5_timeout).await {
         Ok(v) => v,
         Err(e) => {
+            let e = socks_failure(&e, anonymize_target_logs);
             debug!(client = %plog(&peer), error = %e, "SOCKS5 connect failed");
             metrics.socks5_failed();
             return Err(format!("socks5 connect: {e}"));
@@ -5343,11 +5524,11 @@ impl CohortState {
             None => Vec::new(),
             Some(path) => match Self::load_from_path(path) {
                 Ok(v) => {
-                    info!(count = v.len(), path = %path, "loaded cohort announcements");
+                    info!(count = v.len(), "loaded cohort announcements");
                     v
                 }
                 Err(e) => {
-                    warn!(error = %e, path = %path, "cohort load failed; bridge will reply EMPTY");
+                    warn!(error = %e, "cohort load failed; bridge will reply EMPTY");
                     Vec::new()
                 }
             },
@@ -5372,14 +5553,20 @@ impl CohortState {
         struct File {
             announcements: Vec<Entry>,
         }
-        let s = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
-        let f: File = serde_json::from_str(&s).map_err(|e| format!("json: {e}"))?;
+        let s = std::fs::read_to_string(path).map_err(|e| format!("read: {:?}", e.kind()))?;
+        let f: File = serde_json::from_str(&s).map_err(|e| {
+            format!(
+                "json: {:?} at line {}, column {}",
+                e.classify(),
+                e.line(),
+                e.column()
+            )
+        })?;
         let mut out = Vec::with_capacity(f.announcements.len());
         for (i, e) in f.announcements.iter().enumerate() {
-            let bytes =
-                hex::decode(e.hex.trim()).map_err(|err| format!("entry {i}: hex decode: {err}"))?;
+            let bytes = hex::decode(e.hex.trim()).map_err(|_| format!("entry {i}: invalid hex"))?;
             let ann = Announcement::decode(&bytes)
-                .map_err(|err| format!("entry {i}: announcement decode: {err}"))?;
+                .map_err(|_| format!("entry {i}: invalid announcement"))?;
             out.push(ann);
         }
         Ok(out)
@@ -6162,13 +6349,12 @@ impl ClaimState {
                         }
                     }
                     Err(e) => {
-                        warn!(path = %p, error = %e, "claim log: load failed; starting empty");
+                        warn!(error = %e, "claim log: load failed; starting empty");
                     }
                 }
                 match crate::claim_log::PersistentClaimLog::open(p, fsync_every_write) {
                     Ok(log) => {
                         info!(
-                            path = %p,
                             fsync = fsync_every_write,
                             restored = claimed.len(),
                             "claim log: disk-backed mode engaged"
@@ -6176,7 +6362,7 @@ impl ClaimState {
                         Some(tokio::sync::Mutex::new(log))
                     }
                     Err(e) => {
-                        warn!(path = %p, error = %e, "claim log: open failed; in-memory only");
+                        warn!(error = %e, "claim log: open failed; in-memory only");
                         None
                     }
                 }
@@ -6354,8 +6540,6 @@ where
         client = %plog(&peer),
         status,
         refresh_count = resp.tokens.len(),
-        claim_id_prefix = %format_args!("{:02x}{:02x}{:02x}{:02x}",
-            req.claim_id[0], req.claim_id[1], req.claim_id[2], req.claim_id[3]),
         "claim request served"
     );
     metrics.claim_outcome(status);
@@ -6364,8 +6548,6 @@ where
         // leak signal. Worth surfacing loudly.
         warn!(
             client = %plog(&peer),
-            claim_id_prefix = %format_args!("{:02x}{:02x}{:02x}{:02x}",
-                req.claim_id[0], req.claim_id[1], req.claim_id[2], req.claim_id[3]),
             "duplicate claim attempt - possible invite leak"
         );
     }
@@ -6462,7 +6644,7 @@ where
     let last_dest: Arc<tokio::sync::Mutex<Option<std::net::SocketAddr>>> =
         Arc::new(tokio::sync::Mutex::new(None));
 
-    let session_label = format!("{peer}");
+    let session_label = plog(&peer);
 
     // Spawn the upstream->client direction.
     //
@@ -6477,7 +6659,6 @@ where
         let upstream_sock = Arc::clone(&upstream_sock);
         let last_dest = Arc::clone(&last_dest);
         let framer_tx = Arc::clone(&framer_tx);
-        let session_label = session_label.clone();
         tokio::spawn(async move {
             let mut buf = vec![0u8; UDP_RECV_BUFFER_SIZE];
             loop {
@@ -6561,15 +6742,16 @@ where
                 // stricter "fail if any denied" closes that
                 // entirely.
                 let target = format!("{name}:{port}");
-                let resolved: Vec<std::net::SocketAddr> =
-                    match tokio::net::lookup_host(target).await {
-                        Ok(iter) => iter.collect(),
-                        Err(e) => {
-                            // Deanon: omit the resolved name (it is the client's dest).
-                            debug!(client = %plog(&peer), error = %e, "udp-relay resolve failed");
-                            continue;
-                        }
-                    };
+                let resolved: Vec<std::net::SocketAddr> = match tokio::net::lookup_host(target)
+                    .await
+                {
+                    Ok(iter) => iter.collect(),
+                    Err(e) => {
+                        // Deanon: omit the resolved name (it is the client's dest).
+                        debug!(client = %plog(&peer), error = ?e.kind(), "udp-relay resolve failed");
+                        continue;
+                    }
+                };
                 if let Err(reason) = policy.check_all(&resolved) {
                     debug!(
                         client = %plog(&peer),
@@ -6604,6 +6786,166 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identity_config() -> serde_json::Value {
+        let public = |seed| {
+            hex::encode(
+                SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            )
+        };
+        serde_json::json!({
+            "bind": "localhost:8443",
+            "bridge_x25519_sk_hex": "11".repeat(32),
+            "bridge_ed25519_pk_hex": public(0x22),
+            "bridge_ed25519_sk_hex": "22".repeat(32),
+            "operator_ed25519_pk_hex": public(0x33),
+            "operator_ed25519_pk_prev_hex": public(0x44),
+        })
+    }
+
+    #[test]
+    fn restored_identity_supports_rotation_and_consumes_secret_strings() {
+        let mut config = BridgeConfig::deserialize(&identity_config()).unwrap();
+        let credentials = config.take_validated_credentials().unwrap();
+        assert!(credentials.keys.operator_ed25519_pk_prev.is_some());
+        assert!(credentials.signing_key.is_some());
+        assert!(config.bridge_x25519_sk_hex.is_empty());
+        assert!(config.bridge_ed25519_sk_hex.is_none());
+    }
+
+    #[test]
+    fn restored_identity_rejects_mismatched_or_missing_signer() {
+        let mut cfg = identity_config();
+        cfg["bridge_ed25519_sk_hex"] = "aa".repeat(32).into();
+        for refresh in [true, false] {
+            cfg["refresh_enabled"] = refresh.into();
+            let mut config = BridgeConfig::deserialize(&cfg).unwrap();
+            assert!(config.take_validated_credentials().is_err());
+            assert!(config.bridge_x25519_sk_hex.is_empty());
+            assert!(config.bridge_ed25519_sk_hex.is_none());
+            let msg = BridgeConfig::validate_value(&cfg).unwrap_err();
+            assert_eq!(
+                msg,
+                "bridge_ed25519_sk_hex does not match bridge_ed25519_pk_hex"
+            );
+        }
+        cfg["bridge_ed25519_sk_hex"] = serde_json::Value::Null;
+        BridgeConfig::validate_value(&cfg).unwrap();
+        cfg["refresh_enabled"] = true.into();
+        let msg = BridgeConfig::validate_value(&cfg).unwrap_err();
+        assert_eq!(msg, "refresh_enabled=true requires bridge_ed25519_sk_hex");
+    }
+
+    #[test]
+    fn malformed_identity_fields_are_rejected_without_echoing_credentials() {
+        let base = identity_config();
+        for field in [
+            "bridge_x25519_sk_hex",
+            "bridge_ed25519_sk_hex",
+            "bridge_ed25519_pk_hex",
+            "operator_ed25519_pk_hex",
+            "operator_ed25519_pk_prev_hex",
+        ] {
+            let mut cfg = base.clone();
+            cfg[field] = "private-credential".into();
+            let msg = BridgeConfig::validate_value(&cfg).unwrap_err();
+            assert_eq!(msg, format!("{field}: invalid hex"));
+            if field.ends_with("_pk_hex") || field.ends_with("_pk_prev_hex") {
+                cfg[field] = "00".repeat(32).into();
+                let msg = BridgeConfig::validate_value(&cfg).unwrap_err();
+                assert_eq!(msg, format!("{field}: invalid Ed25519 verifying key"));
+            }
+        }
+    }
+
+    #[test]
+    fn admin_and_offline_checks_reject_invalid_listener_settings() {
+        let base = identity_config();
+        BridgeConfig::validate_value(&base).unwrap();
+        for (field, value, expected) in [
+            ("bind", serde_json::json!("localhost"), "bind"),
+            (
+                "doctor_upstream",
+                serde_json::json!("0.0.0.0:443"),
+                "doctor_upstream",
+            ),
+            (
+                "doctor_upstream",
+                serde_json::json!("operator.example:0"),
+                "doctor_upstream",
+            ),
+            (
+                "vless_uuid_hex",
+                serde_json::json!("invalid"),
+                "vless_uuid_hex",
+            ),
+            ("ss2022_psk_hex", serde_json::json!("zz"), "ss2022_psk_hex"),
+            (
+                "quic_obfs_secret_hex",
+                serde_json::json!("12"),
+                "quic_obfs_secret_hex",
+            ),
+            ("admin_bind", serde_json::json!(":0"), "admin_bind"),
+            (
+                "metrics_bind",
+                serde_json::json!("host:65536"),
+                "metrics_bind",
+            ),
+            ("gossip_bind", serde_json::json!("name:8080"), "gossip_bind"),
+            (
+                "hysteria2_bind",
+                serde_json::json!("invalid"),
+                "hysteria2_bind",
+            ),
+            ("h3_enabled", serde_json::json!(true), "bind for UDP"),
+            ("dnstt_enabled", serde_json::json!(true), "dnstt_domain"),
+            (
+                "max_concurrent_sessions",
+                serde_json::json!(0),
+                "max_concurrent_sessions",
+            ),
+            (
+                "max_concurrent_sessions",
+                serde_json::json!(usize::MAX),
+                "max_concurrent_sessions",
+            ),
+        ] {
+            let mut config = base.clone();
+            config[field] = value;
+            let error = BridgeConfig::validate_value(&config).unwrap_err();
+            assert!(error.contains(expected), "{field}: {error}");
+        }
+        let mut config = base;
+        config["doctor_upstream"] = serde_json::json!("operator.example:443");
+        config["vless_uuid_hex"] = serde_json::json!("00000000-0000-0000-0000-000000000000");
+        config["hysteria2_enabled"] = serde_json::json!(true);
+        config["hysteria2_bind"] = serde_json::json!("[::1]:8443");
+        BridgeConfig::validate_value(&config).unwrap();
+    }
+
+    #[test]
+    fn invalid_key_diagnostics_only_identify_the_field() {
+        assert_eq!(
+            decode_key32("12!3", "example_key").unwrap_err(),
+            "example_key: invalid hex"
+        );
+    }
+
+    #[test]
+    fn target_privacy_also_applies_to_propagated_socks_errors() {
+        use mirage_socks5::Socks5Error;
+        let private = "hidden.example:443";
+        for error in [
+            Socks5Error::Connect(private.to_string()),
+            Socks5Error::Resolve(private.to_string()),
+            Socks5Error::Io(std::io::Error::other(private)),
+        ] {
+            assert!(!socks_failure(&error, true).contains(private));
+            assert!(socks_failure(&error, false).contains(private));
+        }
+    }
 
     #[test]
     fn client_log_labels_are_stable_within_run_and_keyed_across_runs() {
@@ -6897,7 +7239,6 @@ mod tests {
     /// correlates them into a single two-publisher equivocation.
     #[tokio::test]
     async fn claim_observation_publisher_feeds_cross_bridge_leak_detector() {
-        use mirage_crypto::ed25519_dalek::SigningKey;
         use mirage_discovery::cohort_gossip::{CohortGossip, MemoryGossip};
 
         let cohort_key = [0x7Eu8; 32];

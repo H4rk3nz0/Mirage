@@ -48,8 +48,13 @@ fn reject_unsafe_destination(path: &Path) -> io::Result<()> {
 /// The rename is atomic for readers on the same filesystem; this does not
 /// promise durability across a power loss.
 pub fn write_secret(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    let path = path.as_ref();
-    let contents = contents.as_ref();
+    write_secret_with(path.as_ref(), |file| file.write_all(contents.as_ref()))
+}
+
+fn write_secret_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -79,11 +84,14 @@ pub fn write_secret(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options.open(&temp_path)?;
+    // Declare the guard first so the handle closes before cleanup on errors.
+    // Arm it only after create_new succeeds, to preserve any preexisting file.
     let mut temp = TempFile {
         path: temp_path,
-        armed: true,
+        armed: false,
     };
+    let mut file = options.open(&temp.path)?;
+    temp.armed = true;
 
     #[cfg(unix)]
     {
@@ -91,7 +99,7 @@ pub fn write_secret(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
         // umask can only remove permissions. Set exactly 0600 before writing.
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    file.write_all(contents)?;
+    write(&mut file)?;
     file.sync_all()?;
     drop(file);
 
@@ -103,22 +111,68 @@ pub fn write_secret(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
     Ok(())
 }
 
-/// Pretty-print a [`serde_json::Value`] and write it with [`write_secret`].
+/// Pretty-print JSON directly to the private temporary file, avoiding an
+/// additional in-memory string containing every key and token. File replacement
+/// and permissions follow [`write_secret`].
 pub fn write_secret_json(path: impl AsRef<Path>, value: &serde_json::Value) -> io::Result<()> {
-    let json = serde_json::to_string_pretty(value)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    write_secret(path, json.as_bytes())
+    write_secret_with(path.as_ref(), |file| {
+        serde_json::to_writer_pretty(file, value).map_err(io::Error::from)
+    })
 }
 
 #[cfg(test)]
 mod portable_tests {
-    use super::write_secret;
+    use super::{write_secret, write_secret_json, write_secret_with};
+    use std::io::{self, Write as _};
+
+    fn fresh_directory() -> std::path::PathBuf {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        let suffix = u128::from_le_bytes(bytes);
+        let dir = std::env::temp_dir().join(format!("mirage-secfile-{suffix:032x}"));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn streamed_json_matches_previous_format_and_loads_through_cli() {
+        let dir = fresh_directory();
+        let path = dir.join("secret.json");
+        let value = serde_json::json!({"invite": "mirage://test", "nested": ["a\nb", "\u{fc}"]});
+        write_secret_json(&path, &value).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            serde_json::to_vec_pretty(&value).unwrap()
+        );
+        let path = path.to_str().unwrap();
+        let loaded: serde_json::Value = crate::cli::read_config(path).unwrap();
+        assert_eq!(loaded, value);
+        let error =
+            crate::cli::read_config::<std::collections::HashMap<String, u32>>(path).unwrap_err();
+        assert!(error.contains("line 2"));
+        assert!(!error.contains("mirage://test"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_stream_preserves_destination_and_removes_partial_output() {
+        let dir = fresh_directory();
+        let path = dir.join("secret.json");
+        write_secret(&path, b"original").unwrap();
+        let err = write_secret_with(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::from(io::ErrorKind::WriteZero))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn replaces_file_and_leaves_no_temporary_file() {
-        let dir =
-            std::env::temp_dir().join(format!("mirage-secfile-portable-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fresh_directory();
         let path = dir.join("secret");
         write_secret(&path, b"old").unwrap();
         write_secret(&path, b"new").unwrap();

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "obfs-tcp transport for Mirage: TCP + BLAKE3-keyed handshake, no TLS layer (v0.1t test-bed for the transport framework)"
+description = "TCP transport for Mirage with a keyed BLAKE3 handshake"
 
 [dependencies]
 mirage-common = { workspace = true }

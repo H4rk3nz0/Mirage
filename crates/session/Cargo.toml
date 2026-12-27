@@ -35,8 +35,7 @@ tokio = { workspace = true }
 
 [features]
 default = []
-# NOT a user-facing feature - a TEST-ONLY safety gate, and the only cargo
-# feature in the whole workspace. It exposes the `_danger_*` handshake
+# Test-only safety gate. It exposes the `_danger_*` handshake
 # constructors that bypass capability-token verification, so that DOWNSTREAM
 # integration tests (crates/bridge dev-dependencies) can build token-less
 # handshakes; plain `cfg(test)` cannot do this because it does not propagate to

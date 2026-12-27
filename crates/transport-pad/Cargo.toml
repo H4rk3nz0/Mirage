@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Frame-padding and timing-jitter transport layer for Mirage - defeats T3 ML flow-fingerprinting attacks by bucketing frame sizes and randomising inter-frame gaps"
+description = "Frame padding and timing jitter for Mirage transports"
 
 [dependencies]
 mirage-transport = { workspace = true }

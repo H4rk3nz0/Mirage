@@ -55,7 +55,7 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// the "longest printable run > 20" exemption on its own.
 pub const MIN_PRE: usize = 21;
 /// Largest preamble body length. `MAX_PRE - MIN_PRE + 1` is exactly
-/// [`ALPHABET`]`.len()`, so the leading length character is uniform over the WHOLE
+/// `ALPHABET.len()`, so the leading length character is uniform over the WHOLE
 /// alphabet - it carries no positional bias and is indistinguishable from any
 /// other character of the run. (The earlier encoding pinned it to a 41-value
 /// sub-range, i.e. a second standalone signature.)
@@ -68,7 +68,7 @@ pub fn is_printable(b: u8) -> bool {
     (0x20..=0x7e).contains(&b)
 }
 
-/// Is `b` a character of the preamble [`ALPHABET`]?
+/// Is `b` a character of the preamble `ALPHABET`?
 #[must_use]
 pub fn is_alphabet(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
@@ -88,7 +88,7 @@ fn fill_alphabet(out: &mut [u8]) {
 }
 
 /// Produce a fresh `len_char || preamble` prefix: `1 + L` characters drawn from
-/// [`ALPHABET`], with `L` uniform in `[MIN_PRE, MAX_PRE]`. The whole prefix is a
+/// `ALPHABET`, with `L` uniform in `[MIN_PRE, MAX_PRE]`. The whole prefix is a
 /// single uniform base64url run of at least 22 characters - a real-looking
 /// token that satisfies both the "first six printable" and "printable run > 20"
 /// exemptions.

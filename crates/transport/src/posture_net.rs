@@ -30,7 +30,7 @@
 //!    must control **more than half of the total weight** - a mean can be
 //!    dragged arbitrarily by one liar; a median cannot.
 //! 3. **Earned trust; cheap identities start poor.** A fresh source begins at
-//!    [`PostureNet::NEW_TRUST`] (low). Reputation is *earned* only by claims that
+//!    [`WeatherParams::new_trust`] (low). Reputation is *earned* only by claims that
 //!    later match the client's own first-hand truth - so a Sybil *flood of new
 //!    identities* carries almost no aggregate weight (the classic Sybil defence
 //!    that does not need a global identity system).

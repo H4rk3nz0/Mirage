@@ -43,10 +43,8 @@
 //! 3. Proxy responds `:status = 2xx`; from then on, HTTP/3
 //!    DATAGRAMs / capsules carry UDP payloads to the bridge.
 //! 4. The Mirage session layer treats the capsule stream as a
-//!    duplex byte stream (concat-and-frame at the [`UdpFramer`]
+//!    duplex byte stream (concat-and-frame at the `UdpFramer`
 //!    layer for length-prefixing).
-//!
-//! [`UdpFramer`]: mirage_session::udp_frame::UdpFramer
 //!
 //! # Why `connect-udp` (and not `connect`/`connect-ip`)
 //!
@@ -65,7 +63,7 @@
 //!
 //! An operator running a Mirage bridge with MASQUE support deploys:
 //! 1. The bridge daemon listening on a UDP port (Mirage frames over
-//!    UDP via [`UdpFramer`]).
+//!    UDP via `UdpFramer`).
 //! 2. A MASQUE proxy (e.g., open-source `masque-h3` or a Cloudflare
 //!    Worker) on a CDN-fronted endpoint, configured to forward
 //!    UDP traffic for a specific path/authority to the bridge's

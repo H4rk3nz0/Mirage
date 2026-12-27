@@ -69,7 +69,7 @@
 //! - `circ_id` (u32 BE): the circuit this cell belongs to. Per-hop
 //!   independent (Hop 1 sees `circ_id_A`; Hop 2 sees `circ_id_B`;
 //!   Hop 1 maintains a translation table). Zero is reserved.
-//! - `command` (u8): one of [`CMD_*`].
+//! - `command` (u8): one of `CMD_*`.
 //! - `pad_len` (u16 BE): bytes of trailing padding inside `payload`
 //!   that decoders MUST discard. Lets short payloads ride a 1024-B
 //!   cell without leaking length.

@@ -13,7 +13,7 @@
 //! # Wire format
 //!
 //! Each event is framed as
-//! [`mirage_discovery::cohort_gossip::SignedGossipEvent::wire_encode`] -
+//! [`crate::cohort_gossip::SignedGossipEvent::wire_encode`] -
 //! the 4-byte magic + 4-byte length prefix is self-framing,
 //! so the reader can resync if a connection is interrupted.
 //!

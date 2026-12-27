@@ -4,6 +4,15 @@ Mirage is a proxy for networks that restrict access to the open internet. This
 page describes its threat model, controls, and known limits. Its traffic has
 not been shown indistinguishable from a matched real service.
 
+## Cryptographic boundaries
+
+The v1 session combines Noise XX and ML-KEM-768. Ed25519 still authenticates
+discovery announcements and access tokens. The [experimental signing option](post-quantum.md)
+protects the exact file supplied to a daemon or an offline release verifier.
+It does not change a peer's identity, revoke credentials, establish freshness,
+or prevent rollback to a previously signed file. Protect the launch policy
+and trusted public key separately from the deployment files.
+
 ## Adversaries
 
 | Adversary | Capability | Mirage's stance |

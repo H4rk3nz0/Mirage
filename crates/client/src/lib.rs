@@ -66,6 +66,8 @@ use mirage_circuit::{
     CMD_EXTENDED, CMD_EXTENDED_CONT, CMD_EXTEND_CONT, CMD_EXTEND_FINISH, CMD_RELAY,
     MAX_CELL_PAYLOAD, MAX_CIRCUIT_HOPS, RELAY_SUBCELL_HEADER_LEN,
 };
+use mirage_common::cli::{self, ConfigArgs, Mode, Role};
+use mirage_common::config_check::{self, Failure as CheckFailure, Summary as CheckSummary};
 use mirage_common::process_hardening::harden_process;
 use mirage_crypto::x25519_dalek::StaticSecret;
 use mirage_discovery::derive::{derive_port, epoch_for_time, NAMESPACE_CLIENT_TO_BRIDGE};
@@ -90,7 +92,10 @@ use mirage_socks5::server::{read_request, send_success_reply_for_internal, Conne
 use mirage_socks5::{REP_GENERAL_FAILURE, REP_HOST_UNREACHABLE, REP_SUCCEEDED};
 
 mod ech;
+mod invite_cli;
 mod local_socks;
+mod status;
+use invite_cli::build_connect_config;
 use mirage_mux::{MuxConnError, MuxConnection, MuxPolicy, MuxTarget, StreamRole, MUX_SESSION_TAG};
 use mirage_transport::adaptive::{class_of, outcome_reward, AdaptiveRouter};
 use mirage_transport::posture_net::PostureNet;
@@ -407,7 +412,7 @@ struct ClientConfig {
     /// Signaling request path.  Default `"/webrtc/offer"`.
     #[serde(default)]
     webrtc_path: Option<String>,
-    /// STUN/TURN servers for ICE (empty = default STUN / host candidates).
+    /// STUN/TURN servers for ICE (empty = host candidates only).
     #[serde(default)]
     webrtc_ice_servers: Vec<String>,
 
@@ -424,6 +429,8 @@ struct ClientConfig {
     /// When set, the client sends a VLESS auth header after the carrier
     /// transport handshake and before the Mirage Noise session.
     /// The bridge must have `vless_uuid_hex` set to the same value.
+    /// Raw TCP and dnstt cannot protect this pre-session credential.
+    /// WebSocket, meek and DoH require client-originated `carrier_tls`.
     #[serde(default)]
     vless_uuid_hex: Option<String>,
 
@@ -577,6 +584,14 @@ fn default_cover_max_fraction() -> f64 {
     0.05
 }
 
+fn validate_local_bind(config: &ClientConfig) -> Result<(), &'static str> {
+    if cli::valid_bind(&config.local_bind) {
+        Ok(())
+    } else {
+        Err("local_bind requires a host:port address (e.g. 127.0.0.1:1080)")
+    }
+}
+
 fn default_handshake_timeout_secs() -> u64 {
     10
 }
@@ -631,7 +646,7 @@ fn default_success_state_path() -> Option<String> {
 // -- credential helpers -------------------------------------------------------
 
 fn decode_key32(hex_str: &str, name: &'static str) -> Result<[u8; 32], String> {
-    let raw = hex::decode(hex_str.trim()).map_err(|e| format!("{name}: hex decode: {e}"))?;
+    let raw = hex::decode(hex_str.trim()).map_err(|_| format!("{name}: invalid hex"))?;
     if raw.len() != 32 {
         return Err(format!("{name}: expected 32 bytes, got {}", raw.len()));
     }
@@ -641,7 +656,7 @@ fn decode_key32(hex_str: &str, name: &'static str) -> Result<[u8; 32], String> {
 }
 
 fn decode_token(hex_str: &str) -> Result<CapabilityToken, String> {
-    let raw = hex::decode(hex_str.trim()).map_err(|e| format!("token: hex decode: {e}"))?;
+    let raw = hex::decode(hex_str.trim()).map_err(|_| "token: invalid hex")?;
     if raw.len() != TOKEN_LEN {
         return Err(format!(
             "token: expected {TOKEN_LEN} bytes, got {}",
@@ -756,7 +771,7 @@ enum TransportMode {
         signaling_host: String,
         /// Signaling request path the bridge routes to its WebRTC handler.
         path: String,
-        /// STUN/TURN servers (empty = built-in default STUN / host candidates).
+        /// STUN/TURN servers (empty = host candidates only).
         ice_servers: Vec<String>,
     },
 }
@@ -1205,7 +1220,6 @@ impl BridgeEntry {
                 // not on every re-confirmation while still downgraded.
                 if prev <= now {
                     warn!(
-                        bridge = %self.bridge_addr,
                         window_secs = FS_DOWNGRADE_WINDOW_SECS,
                         "forward-secure token rejected (bridge predates FS support or an on-path \
                          reset); downgrading this bridge to legacy tokens temporarily"
@@ -2073,7 +2087,10 @@ async fn run_nostr_discovery(
                 Some(c)
             }
             Err(e) => {
-                warn!(error = %e, "discovery: failed to start DHT client; DHT discovery disabled");
+                warn!(
+                    error = diagnostic_error(&e),
+                    "discovery: failed to start DHT client; DHT discovery disabled"
+                );
                 None
             }
         }
@@ -2114,9 +2131,10 @@ async fn run_nostr_discovery(
             // it can unmask the NIP-44 frame length the operator published under
             // (red-team). A relay scraper without the salt cannot unmask, so it
             // cannot run the length-consistency enumeration test.
-            for url in &relay_urls {
-                let name: &'static str =
-                    Box::leak(format!("nostr:{}:{}", hex::encode(&g.operator_pk[..4]), url).into_boxed_str());
+            for (relay_index, url) in relay_urls.iter().enumerate() {
+                let name: &'static str = Box::leak(
+                    format!("nostr:{}:{}", hex::encode(&g.operator_pk[..4]), url).into_boxed_str(),
+                );
                 let cfg = NostrRelayConfig::new(url.as_str(), name);
                 match NostrRelayChannel::new(cfg, NostrSigningKey::generate()) {
                     Ok(ch) => {
@@ -2124,7 +2142,11 @@ async fn run_nostr_discovery(
                         channels.push(StdArc::new(ch) as StdArc<dyn DiscoveryChannel>);
                     }
                     Err(e) => {
-                        warn!(url = %url, error = %e, "discovery: invalid Nostr relay URL; skipping");
+                        warn!(
+                            relay_index,
+                            error = diagnostic_error(&e),
+                            "discovery: invalid Nostr relay URL; skipping"
+                        );
                     }
                 }
             }
@@ -2198,7 +2220,7 @@ async fn run_nostr_discovery(
 
             if !fetch.channels_failed.is_empty() {
                 debug!(
-                    failed = ?fetch.channels_failed,
+                    failed_count = fetch.channels_failed.len(),
                     "nostr discovery: some channels failed this tick"
                 );
             }
@@ -2214,7 +2236,6 @@ async fn run_nostr_discovery(
                     if ed == &rev.target_ed25519_pk {
                         if !revoked.swap(true, std::sync::atomic::Ordering::Relaxed) {
                             warn!(
-                                bridge = %hex::encode(&ed[..8]),
                                 "bridge REVOKED by operator - disabling entry and dropping its addresses"
                             );
                         }
@@ -2233,8 +2254,7 @@ async fn run_nostr_discovery(
                         match endpoint_to_dial_str(ep) {
                             Ok(addr) if !guard.contains(&addr) => {
                                 info!(
-                                    addr = %addr,
-                                    bridge_pk = %hex::encode(bridge_pk)[..16].to_string(),
+                                    addresses = (guard.len() + 1).min(8),
                                     "nostr discovery: new bridge address"
                                 );
                                 guard.push(addr);
@@ -2278,7 +2298,9 @@ fn collect_transports(config: &ClientConfig) -> Result<Vec<TransportMode>, Strin
     if config.hysteria2_enabled == Some(true) {
         let rate_mbps = config.hysteria2_send_rate_mbps.unwrap_or(100);
         out.push(TransportMode::Hysteria2 {
-            send_rate_bps: rate_mbps * 1_000_000,
+            send_rate_bps: rate_mbps
+                .checked_mul(1_000_000)
+                .ok_or("hysteria2_send_rate_mbps is too large")?,
             // Empty -> the transport derives a per-bridge cover SNI/SAN from the
             // bridge static key at dial time (F9-L).
             hostname: config.hysteria2_hostname.clone().unwrap_or_default(),
@@ -2535,7 +2557,6 @@ fn apply_paranoid(config: &mut ClientConfig, start_sourcing: bool) {
                     .and_then(mirage_cover::packs::SourcePack::parse)
                     .unwrap_or_default();
                 tracing::info!(
-                    library = %dir.display(),
                     ceiling_gb_day = ?named_budget,
                     sources = pack.name(),
                     "proteus: no profile configured, sourcing cover automatically"
@@ -2549,7 +2570,6 @@ fn apply_paranoid(config: &mut ClientConfig, start_sourcing: bool) {
                 if let Some(sni) = config.reality_sni.as_deref() {
                     if !pack.sni_is_plausible(sni) {
                         tracing::warn!(
-                            sni,
                             sources = pack.name(),
                             "proteus: reality_sni names a host that looks out of place on this \
                              region's network - the SNI is sent in cleartext, so claiming to be \
@@ -2590,7 +2610,6 @@ fn apply_paranoid(config: &mut ClientConfig, start_sourcing: bool) {
     // with nothing pointing at the real cause. Say it plainly, here, once.
     if mirage_cover::count_traces(std::path::Path::new(&profile)) == 0 {
         tracing::warn!(
-            library = %profile,
             "proteus: enabled but this library has NO traces yet. Pacing is a property both \
              ends must agree on - if the bridge is paced and this client is not, the session \
              does not run unpaced, it FAILS with zero bytes. If cover sourcing cannot reach \
@@ -2617,15 +2636,12 @@ fn apply_paranoid(config: &mut ClientConfig, start_sourcing: bool) {
     match mirage_transport_reality::resolve_profile_match(&profile, config.reality_sni.as_deref()) {
         mirage_transport_reality::ProfileMatch::HostMatched(p) => {
             tracing::info!(
-                traces = %p.display(),
-                cover_host = config.reality_sni.as_deref().unwrap_or(""),
+                traces = mirage_cover::count_traces(&p),
                 "proteus: target-conditioned - the envelope matches the host this client claims"
             );
         }
-        mirage_transport_reality::ProfileMatch::Generic { wanted, .. } => {
+        mirage_transport_reality::ProfileMatch::Generic { .. } => {
             tracing::warn!(
-                missing = %wanted.display(),
-                cover_host = config.reality_sni.as_deref().unwrap_or(""),
                 "proteus: GENERIC cover - no per-host traces for this cover host, so the shaped \
                  envelope does not match the site the SNI announces. A prober sees the real \
                  host; a passive observer sees a flow recorded elsewhere, and neither layer can \
@@ -2674,11 +2690,11 @@ fn apply_paranoid(config: &mut ClientConfig, start_sourcing: bool) {
 
 /// Build the entry pool from a config.
 ///
-/// `start_sourcing` is false for `--check-config` / `--doctor`: validating a
-/// config must not begin fetching real traffic from the internet as a side
-/// effect of being asked whether the file parses.
-fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPool, String> {
-    apply_paranoid(&mut config, start_sourcing);
+/// With `start_background` off, build only the entries for preflight. No
+/// network fingerprint, persisted state, or discovery tasks are needed.
+fn build_pool(mut config: ClientConfig, start_background: bool) -> Result<EntryPool, String> {
+    validate_local_bind(&config)?;
+    apply_paranoid(&mut config, start_background);
     // Envelope pacing changes what a handshake COSTS, so it has to change the
     // budget too. Handshake bytes leave only on a schedule token, and a
     // low-bitrate cover trace has multi-second idle gaps and a very sparse
@@ -2735,8 +2751,15 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
             clone_transport_mode(&transports[0]),
         ) {
             Ok(e) => e,
+            // Preflight must explain which credential needs attention. At
+            // runtime the remaining entries can still provide failover.
+            Err(err) if !start_background => return Err(format!("invite entry {}: {err}", i + 1)),
             Err(err) => {
-                warn!(index = i, error = %err, "invite entry failed to parse; skipping");
+                warn!(
+                    index = i,
+                    error = diagnostic_error(&err),
+                    "invite entry failed to parse; skipping"
+                );
                 continue;
             }
         };
@@ -2887,7 +2910,8 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
     // Parse VLESS UUID and stamp it onto every entry.
     let vless_uuid: Option<[u8; 16]> = if let Some(ref hex_str) = config.vless_uuid_hex {
         let cleaned = hex_str.replace('-', "");
-        let raw = hex::decode(&cleaned).map_err(|e| format!("vless_uuid_hex: hex decode: {e}"))?;
+        let raw =
+            hex::decode(&cleaned).map_err(|_| "vless_uuid_hex must contain hexadecimal digits")?;
         if raw.len() != 16 {
             return Err(format!(
                 "vless_uuid_hex: expected 16 bytes, got {}",
@@ -2901,24 +2925,34 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
         None
     };
     if vless_uuid.is_some() {
-        // Deanon: VLESS emits a STATIC 16-byte client UUID before the Noise
-        // handshake. Over an unauthenticated Raw carrier that UUID is in
-        // cleartext on the wire - a stable identifier that links the user
-        // across every session and IP. Refuse the combination: VLESS must ride
-        // an encrypted outer transport (Reality / WebSocket-over-TLS / etc.).
-        if entries
-            .iter()
-            .any(|e| matches!(e.transport, TransportMode::Raw))
-        {
-            return Err(
-                "vless_uuid_hex is set but a bridge resolves to the Raw carrier - the \
-                        VLESS UUID would be sent in cleartext (a cross-session tracking handle). \
-                        Use VLESS only over an encrypted carrier (reality/ws/...), or remove \
-                        vless_uuid_hex."
-                    .to_string(),
-            );
-        }
+        // The UUID goes out before session encryption. Check every candidate,
+        // including failover entries. The TLS flag is applied to entries below
+        // and only the HTTP carriers consume it.
         for entry in &mut entries {
+            let needs_tls = match &entry.transport {
+                TransportMode::Raw | TransportMode::Dnstt { .. } => {
+                    return Err(
+                        "vless_uuid_hex cannot be used with raw TCP or dnstt because the \
+                         credential would be exposed before session encryption."
+                            .to_string(),
+                    );
+                }
+                TransportMode::WebSocket { .. }
+                | TransportMode::Meek { .. }
+                | TransportMode::Doh { .. } => true,
+                TransportMode::Reality { .. }
+                | TransportMode::Ss2022 { .. }
+                | TransportMode::Hysteria2 { .. }
+                | TransportMode::H3 { .. }
+                | TransportMode::WebRtc { .. } => false,
+            };
+            if needs_tls && !config.carrier_tls {
+                return Err(
+                    "vless_uuid_hex requires carrier_tls=true for WebSocket, meek \
+                     and DoH because the credential would be sent over cleartext HTTP."
+                        .to_string(),
+                );
+            }
             entry.vless_uuid = vless_uuid;
         }
     }
@@ -2960,7 +2994,12 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
     if config.carrier_tls {
         let ech = config.carrier_ech_config.as_deref().and_then(|s| {
             B64.decode(s.trim())
-                .map_err(|e| warn!(error = %e, "carrier_ech_config: invalid base64 - ECH off"))
+                .map_err(|e| {
+                    warn!(
+                        error = diagnostic_error(&e),
+                        "carrier_ech_config: invalid base64 - ECH off"
+                    )
+                })
                 .ok()
         });
         for entry in &mut entries {
@@ -2979,6 +3018,18 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
     let mux_on = config.stream_mux_enabled && !config.circuit_relay;
     for entry in &mut entries {
         entry.mux_enabled = mux_on;
+    }
+
+    if !start_background {
+        return Ok(EntryPool::new(
+            entries,
+            failure_backoff,
+            Arc::new(tokio::sync::Notify::new()),
+            Vec::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(SuccessRateMap::new()),
+            NetworkFingerprint::unknown(),
+        ));
     }
 
     // Collect dynamic discovery groups before moving entries into the pool.
@@ -3038,7 +3089,10 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
     };
     let success_map = Arc::new(match resolved_state_path.as_deref() {
         Some(path) => load_from_path(path, KNOWN_TRANSPORTS).unwrap_or_else(|e| {
-            warn!(path = %path, error = %e, "success-state load failed; starting fresh");
+            warn!(
+                error = diagnostic_error(&e),
+                "success-state load failed; starting fresh"
+            );
             SuccessRateMap::new()
         }),
         None => SuccessRateMap::new(),
@@ -3047,10 +3101,7 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
     // "the network we're actually on" (stable across DHCP, flips when the user
     // moves networks). Falls back to `unknown()` when signals are unavailable.
     let network = gather_network_signals().fingerprint();
-    info!(
-        network = %hex::encode(&network.digest[..6]),
-        "network fingerprint derived; routing/posture state scoped to this network"
-    );
+    info!("network fingerprint derived; routing/posture state scoped to this network");
 
     let discovery_trigger = Arc::new(tokio::sync::Notify::new());
     let discovery_active = Arc::new(AtomicBool::new(false));
@@ -3083,16 +3134,15 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
         // not have been created yet). A failure here is non-fatal - the first
         // save will surface it.
         if let Some(parent) = std::path::Path::new(&path).parent() {
-            let _ = std::fs::create_dir_all(parent);
-            // 0700. The state file itself is 0600, but a world-listable
-            // directory still tells another local account that this machine runs
-            // Mirage and when it last ran - the filename alone is the
-            // disclosure. Measured before this change: 0755.
+            // Create private directories. A custom path can point into an
+            // existing shared directory whose permissions we must not change.
+            let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
             }
+            let _ = builder.recursive(true).create(parent);
         }
         let map = Arc::clone(&success_map);
         tokio::spawn(async move {
@@ -3101,7 +3151,7 @@ fn build_pool(mut config: ClientConfig, start_sourcing: bool) -> Result<EntryPoo
             loop {
                 tick.tick().await;
                 if let Err(e) = save_to_path(&map, &path) {
-                    warn!(path = %path, error = %e, "success-state save failed");
+                    warn!(error = diagnostic_error(&e), "success-state save failed");
                 }
             }
         });
@@ -3207,8 +3257,7 @@ impl Config {
     /// Parse a client configuration from a JSON string (the same schema the
     /// desktop client loads from a file).
     pub fn from_json(json: &str) -> Result<Self, String> {
-        let cfg: ClientConfig =
-            serde_json::from_str(json).map_err(|e| format!("config parse: {e}"))?;
+        let cfg: ClientConfig = serde_json::from_str(json).map_err(cli::config_error)?;
         Ok(Self(cfg))
     }
 
@@ -3350,6 +3399,65 @@ async fn dial_bridge_tcp(addr: &str) -> std::io::Result<TcpStream> {
 
 // -- CLI entry point ------------------------------------------------------------
 
+fn read_client_config(
+    path: &str,
+    signed_config: Option<&cli::ConfigSignature>,
+) -> Result<ClientConfig, String> {
+    use mirage_crypto::signing::{read_verified_config, Purpose};
+    let Some(auth) = signed_config else {
+        return cli::read_config(path);
+    };
+    if !mirage_crypto::signing::ENABLED {
+        return Err("--signed-config requires a build with --features experimental-pq".into());
+    }
+    // Deserialize the same bytes that passed verification, even if the file
+    // is replaced after the read. Failure never triggers an unsigned retry.
+    let verified = read_verified_config(
+        &auth.public_key,
+        &auth.signature,
+        path,
+        Purpose::ClientConfig,
+    )
+    .map_err(|_| "signed client config verification failed")?;
+    serde_json::from_slice(&verified).map_err(cli::config_error)
+}
+
+// Both reports must use the same values before build_pool takes ownership.
+struct CheckedFraming {
+    padding: bool,
+    stream_mux: bool,
+    proteus_mode: Option<String>,
+}
+
+fn checked_framing(config: &ClientConfig) -> CheckedFraming {
+    use mirage_common::proteus_switch::ProteusSwitch;
+    // An explicit false takes priority over the preset.
+    let switch = config
+        .proteus
+        .as_ref()
+        .or(config.paranoid.then_some(&ProteusSwitch::On(true)));
+    CheckedFraming {
+        padding: config.pad_enabled || config.paranoid,
+        stream_mux: config.stream_mux_enabled && !config.circuit_relay,
+        proteus_mode: switch.and_then(ProteusSwitch::mode).map(str::to_owned),
+    }
+}
+
+fn check_client_json(args: &ConfigArgs) -> Result<CheckSummary, CheckFailure> {
+    let mut config = read_client_config(&args.path, args.signed_config.as_ref())
+        .map_err(|_| CheckFailure::Config)?;
+    config.paranoid |= args.paranoid;
+    let framing = checked_framing(&config);
+    let summary = CheckSummary::new(
+        &config.local_bind,
+        framing.padding,
+        framing.stream_mux,
+        framing.proteus_mode.is_some(),
+    );
+    build_pool(config, false).map_err(|_| CheckFailure::Settings)?;
+    Ok(summary)
+}
+
 /// Command-line entry point for the `mirage-client` binary.
 ///
 /// This is the desktop/CLI driver: it parses argv, dispatches the
@@ -3368,7 +3476,22 @@ pub async fn cli_main() {
     // so the diagnostic subcommands - status / doctor / --check-config /
     // --version / --help - produce clean, log-free output.
     let argv: Vec<String> = std::env::args().collect();
+    if let Some(code) = config_check::run(Role::Client, &argv[1..], check_client_json) {
+        std::process::exit(code);
+    }
+    if matches!(
+        argv.get(1).map(String::as_str),
+        Some("status" | "connect" | "--help" | "-h" | "--version" | "-V" | "--protocol-map")
+    ) && argv.iter().skip(2).any(|arg| arg == "--signed-config")
+    {
+        fatal("--signed-config is only available with a configuration file");
+    }
     match argv.get(1).map(|s| s.as_str()) {
+        Some("--protocol-map") => {
+            mirage_discovery::protocol::write_map(std::io::stdout().lock(), &argv[2..])
+                .unwrap_or_else(|e| fatal(e.to_string()));
+            return;
+        }
         Some("--version") | Some("-V") => {
             println!("mirage-client {}", env!("CARGO_PKG_VERSION"));
             std::process::exit(0);
@@ -3377,23 +3500,32 @@ pub async fn cli_main() {
             println!(
                 "mirage-client {ver}\n\
                  \n\
-                 Usage: mirage-client <config.json> [options]\n\
-                        mirage-client connect <mirage://invite> [--socks <addr>] [--reality-sni <domain>] [--hysteria2]\n\
-                        mirage-client status [--management-bind <addr>]\n\
-                        mirage-client doctor <config.json | mirage://invite>\n\
+                 Usage: mirage-client [--config] <config.json> [options]\n\
+                        mirage-client connect [<invite> | -] [options]\n\
+                        mirage-client status [--json] [--management-bind <addr>]\n\
+                        mirage-client doctor <config.json> [--signed-config PUBLIC SIGNATURE]\n\
+                        mirage-client doctor [<invite> | -] [invite options]\n\
+                 \n\
+                 Invites: use - for stdin, or omit the invite to use MIRAGE_INVITE.\n\
+                   A literal invite can be visible in shell history and the process list.\n\
+                   Supply the operator's --reality-sni <hostname> or --hysteria2.\n\
+                   --socks <addr> sets the local listener (default 127.0.0.1:1080).\n\
+                   Use a config file if the bridge requires other settings.\n\
                  \n\
                  Options:\n\
-                   <config.json>             Path to the client JSON configuration file.\n\
-                   connect <invite>          One-command connect from an invite URL (no config file).\n\
-                                             --socks <addr> sets the local listener (default 127.0.0.1:1080);\n\
-                                             --reality-sni / --hysteria2 enable those carriers.\n\
-                   status                    Query a running daemon's management API and\n\
-                                             print sessions + per-bridge transport health.\n\
+                   --config <config.json>    Path to the client JSON configuration file.\n\
+                   --signed-config PUBLIC SIGNATURE\n\
+                                             Verify using the experimental-pq build feature.\n\
+                                             File mode only. Omit --paranoid and --management-bind.\n\
+                   connect                   Start the client using the supplied invite.\n\
+                   status [--json]           Query the running daemon. JSON reports aggregate counters\n\
+                                             without addresses, discovery details or bridge records.\n\
                    doctor <config|invite>    Preflight: validate the config/invite and live-\n\
                                              test whether each bridge is reachable.\n\
+                   --protocol-map [--json]   Show static protocol and configuration fields offline.\n\
                    --version, -V             Print version and exit.\n\
                    --help, -h                Print this help and exit.\n\
-                   --check-config            Validate config and print a summary without starting.\n\
+                   --check-config [--json]   Validate offline. JSON omits addresses, paths and credentials.\n\
                    --management-bind <addr>  Serve management JSON API at this address (e.g. 127.0.0.1:19443).\n\
                    --paranoid                Force the strong posture (Reality + replay pacing + fail-closed).\n\
                  \n\
@@ -3404,12 +3536,12 @@ pub async fn cli_main() {
                    doh_front_domain         DoH-tunnel carrier (POST /dns-query).\n\
                    ws_enabled               WebSocket carrier.\n\
                    reality_enabled          Reality TLS carrier.\n\
-                   (none of the above)      Raw Noise session over TCP.\n\
+                   (none of the above)      Refused unless allow_insecure_raw is explicitly set.\n\
                  \n\
                  Optional overlay (any carrier):\n\
                    vless_uuid_hex     VLESS auth frame inserted before the Noise handshake.\n\
                  \n\
-                 Generate config with: mirage-keygen --write-client-config client.json\n\
+                 Run mirage-setup to create matching client and bridge files.\n\
                  Once running, point your SOCKS5 proxy at the configured local_bind address.",
                 ver = env!("CARGO_PKG_VERSION")
             );
@@ -3418,8 +3550,7 @@ pub async fn cli_main() {
         Some("status") => {
             // Query a running daemon's management API and print a
             // human-readable status (sessions + per-bridge transport health).
-            run_status_query(&argv).await;
-            std::process::exit(0);
+            std::process::exit(status::query(&argv[2..]).await);
         }
         Some("doctor") => {
             // Connectivity preflight: validate the config/invite AND live-test
@@ -3435,75 +3566,31 @@ pub async fn cli_main() {
             run_daemon(config, mgmt).await;
             return;
         }
-        Some(p)
-            if p.starts_with('-')
-                && p != "--management-bind"
-                && p != "--check-config"
-                && p != "--paranoid" =>
-        {
-            eprintln!("mirage-client: unknown flag '{p}'. Try --help.");
-            std::process::exit(2);
-        }
         _ => {}
     }
 
-    let config_path = match argv.get(1) {
-        Some(p) if !p.starts_with('-') => p.clone(),
-        _ => {
-            eprintln!("usage: mirage-client <config.json> [--management-bind <addr>] [--paranoid]\nTry --help for more information.");
-            std::process::exit(2);
-        }
-    };
-
-    // Parse --management-bind <addr>, --check-config, --paranoid
-    let mut management_bind: Option<String> = None;
-    let mut check_only = false;
-    let mut force_paranoid = false;
-    for (i, arg) in argv.iter().enumerate() {
-        if arg == "--management-bind" {
-            management_bind = argv.get(i + 1).cloned();
-        }
-        if arg == "--check-config" {
-            check_only = true;
-        }
-        if arg == "--paranoid" {
-            force_paranoid = true;
-        }
-    }
-
-    let mut config: ClientConfig = match std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("read {config_path}: {e}"))
-        .and_then(|s| serde_json::from_str::<ClientConfig>(&s).map_err(|e| e.to_string()))
-    {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("fatal: config error: {e}");
-            std::process::exit(2);
-        }
-    };
+    let args = ConfigArgs::parse(Role::Client, &argv[1..])
+        .unwrap_or_else(|error| fatal(format!("mirage-client: {error}. Try --help.")));
+    let mut config = read_client_config(&args.path, args.signed_config.as_ref())
+        .unwrap_or_else(|error| fatal(format!("config error: {error}")));
+    validate_local_bind(&config).unwrap_or_else(|error| fatal(error));
 
     // `--paranoid` on the CLI forces the strong posture on regardless of the
     // config file, so the GUI's Paranoid switch works for a file-based config
     // it won't rewrite. `apply_paranoid` (run inside build_pool/run_daemon)
     // then expands it into the concrete carrier/pacing/fail-closed settings.
-    if force_paranoid {
+    if args.paranoid {
         config.paranoid = true;
     }
 
-    if check_only {
+    if args.mode == Mode::Check {
         let local_bind_chk = config.local_bind.clone();
+        let framing = checked_framing(&config);
         // Capture before `config` moves into the builder. Reported because a
         // Proteus mismatch does not merely look different, it HANGS the session:
         // one end frames and the other does not.
         let proteus_chk = {
-            // `apply_paranoid` has not run yet, so paranoid implies Proteus here
-            // exactly as it will there.
-            let sw = config.proteus.clone().or_else(|| {
-                config
-                    .paranoid
-                    .then_some(mirage_common::proteus_switch::ProteusSwitch::On(true))
-            });
-            let mode = sw.as_ref().and_then(|p| p.mode()).map(str::to_owned);
+            let mode = framing.proteus_mode;
             let profile = config
                 .proteus_profile
                 .clone()
@@ -3513,7 +3600,8 @@ pub async fn cli_main() {
         };
         let cover_sni = config.reality_sni.clone();
         // Read before `config` is moved into build_pool.
-        let mux_on = config.stream_mux_enabled;
+        let mux_on = framing.stream_mux;
+        let pad_on = framing.padding;
         // Validating a config must not start fetching real traffic.
         let pool = match build_pool(config, false) {
             Ok(p) => p,
@@ -3523,7 +3611,14 @@ pub async fn cli_main() {
             }
         };
         println!("mirage-client config OK");
-        println!("  local_bind:  {}", local_bind_chk);
+        println!("  local_bind:  {}", cli::listener_scope(&local_bind_chk));
+        if let Some(bind) = args.management_bind {
+            println!("  management:  {}", cli::listener_scope(&bind));
+        }
+        println!(
+            "  padding:     {} (bridge must match)",
+            if pad_on { "on" } else { "off" }
+        );
         println!("  entries:     {}", pool.len());
         for (i, e) in pool.entries.iter().enumerate() {
             let ph = if e.port_hop.is_some() {
@@ -3536,19 +3631,7 @@ pub async fn cli_main() {
             } else {
                 ""
             };
-            let pk = if e.bridge_ed25519_pk != [0u8; 32] {
-                format!(" pk={}...", &hex::encode(e.bridge_ed25519_pk)[..16])
-            } else {
-                String::new()
-            };
-            println!(
-                "  entry[{i}]:    {} ({}){}{}{}",
-                e.bridge_addr,
-                e.describe_mode(),
-                ph,
-                vl,
-                pk
-            );
+            println!("  entry[{i}]:    {}{ph}{vl}", e.describe_mode());
         }
         let (mode, profile, pinned) = proteus_chk;
         match mode {
@@ -3556,9 +3639,12 @@ pub async fn cli_main() {
                 let n = mirage_cover::count_traces(&profile);
                 let how = if pinned { "pinned" } else { "self-sourced" };
                 println!("  proteus:     {m} (bridge must match)");
-                println!("  cover:       {n} traces in {} ({how})", profile.display());
+                println!("  cover:       {n} traces ({how})");
+                if !pinned {
+                    println!("               automatic recording can contact external sites directly at runtime");
+                }
                 if n == 0 {
-                    println!("               none yet - sessions run UNPACED until one lands");
+                    println!("               no traces yet - a paced session may fail until traces are available");
                 }
                 // WHICH trace set the pacer resolves to, and why. The configured
                 // library root is not the answer: target-conditioned replay
@@ -3572,16 +3658,11 @@ pub async fn cli_main() {
                 );
                 match &m {
                     mirage_transport_reality::ProfileMatch::HostMatched(p) => println!(
-                        "  shaping:     TARGET-CONDITIONED - wears {} ({} traces)",
-                        p.display(),
+                        "  shaping:     TARGET-CONDITIONED ({} traces)",
                         mirage_cover::count_traces(p)
                     ),
-                    mirage_transport_reality::ProfileMatch::Generic { wanted, .. } => {
-                        println!(
-                            "  shaping:     GENERIC - no {}, so the envelope does NOT match \
-                             the host this client claims",
-                            wanted.display()
-                        );
+                    mirage_transport_reality::ProfileMatch::Generic { .. } => {
+                        println!("  shaping:     GENERIC (no matching host traces)");
                     }
                     mirage_transport_reality::ProfileMatch::PinnedFile => {
                         println!("  shaping:     single pinned trace file (no host matching)");
@@ -3613,7 +3694,6 @@ pub async fn cli_main() {
                 " - a carrier PER connection; carrier count then tracks load"
             }
         );
-        {}
         std::process::exit(0);
     }
 
@@ -3635,25 +3715,8 @@ pub async fn cli_main() {
     ) {
         let generic = mirage_transport_reality::resolve_profile_match(pinned, Some(sni));
         if generic.is_generic() && !config.proteus_generic_cover_ok {
-            let wanted = match &generic {
-                mirage_transport_reality::ProfileMatch::Generic { wanted, .. } => wanted.clone(),
-                _ => std::path::PathBuf::new(),
-            };
             eprintln!(
-                "fatal: proteus_profile is pinned to {pinned}, which has no traces recorded \
-                 against the cover host this client announces ({sni}).\n\
-                 \n\
-                 The carrier will claim {sni} in its SNI while wearing an envelope recorded \
-                 somewhere else. A prober sees the real site and a passive observer sees a \
-                 different one; no single layer can detect the disagreement.\n\
-                 \n\
-                 Record the host's own shape:\n\
-                 \x20   mirage-cover-record {pinned} --url https://{sni}/ --name {sni}\n\
-                 (this creates {})\n\
-                 \n\
-                 Or accept generic cover deliberately, by setting \
-                 \"proteus_generic_cover_ok\": true in the client config.",
-                wanted.display()
+                "fatal: the pinned proteus_profile has no traces for the configured reality_sni. Check the profile directory and hostname. To deliberately accept generic cover, set proteus_generic_cover_ok to true."
             );
             std::process::exit(2);
         }
@@ -3709,7 +3772,7 @@ pub async fn cli_main() {
         std::process::exit(2);
     }
 
-    run_daemon(config, management_bind).await;
+    run_daemon(config, args.management_bind).await;
 }
 
 /// Heuristic fraction of the measured raw upstream cover rate admitted to apps.
@@ -3784,7 +3847,10 @@ fn clamp_local_recv_buffer(local: &TcpStream) {
     let bytes = local_recv_buffer_bytes(mu, gap);
     let sock = socket2::SockRef::from(local);
     if let Err(e) = sock.set_recv_buffer_size(bytes) {
-        debug!(error = %e, "could not clamp local recv buffer; app may overshoot cover rate");
+        debug!(
+            error = diagnostic_error(&e),
+            "could not clamp local recv buffer; app may overshoot cover rate"
+        );
     }
 }
 
@@ -4092,10 +4158,7 @@ async fn sync_cover_from_bridge(pool: &EntryPool) -> bool {
     let Some(idx) = pool.pick_entry().await else {
         return false;
     };
-    let (timeout, bridge) = {
-        let e = &pool.entries[idx];
-        (e.handshake_timeout, e.bridge_addr.clone())
-    };
+    let timeout = pool.entries[idx].handshake_timeout;
 
     let mut any = false;
     // The upstream class matters as much as the other two: replay is joint only
@@ -4123,7 +4186,11 @@ async fn sync_cover_from_bridge(pool: &EntryPool) -> bool {
         let session = match establish_session(&pool.entries[idx], timeout).await {
             Ok(s) => s,
             Err(e) => {
-                debug!(bridge = %bridge, error = %e, "proteus: cover sync could not open a session");
+                debug!(
+                    entry_idx = idx,
+                    error = diagnostic_error(&e),
+                    "proteus: cover sync could not open a session"
+                );
                 return any;
             }
         };
@@ -4143,7 +4210,7 @@ async fn sync_cover_from_bridge(pool: &EntryPool) -> bool {
                     }
                 }
                 info!(
-                    bridge = %bridge,
+                    entry_idx = idx,
                     class = dir_name,
                     traces = written,
                     "proteus: cover library synced from the bridge (replay is now joint, and \
@@ -4160,7 +4227,12 @@ async fn sync_cover_from_bridge(pool: &EntryPool) -> bool {
                 "proteus: bridge has no library for this class"
             ),
             Err(e) => {
-                debug!(bridge = %bridge, class = dir_name, error = %e, "proteus: cover sync failed")
+                debug!(
+                    entry_idx = idx,
+                    class = dir_name,
+                    error = diagnostic_error(&e),
+                    "proteus: cover sync failed"
+                )
             }
         }
     }
@@ -4185,7 +4257,6 @@ async fn wait_for_cover() {
     // provisioning mistake to report, not a race to wait out.
     if !COVER_SOURCING.load(std::sync::atomic::Ordering::Relaxed) {
         warn!(
-            library = %profile,
             "proteus: the configured library is empty and nothing is recording into it \
              (proteus_profile is pinned, which turns self-sourcing off). Ship a library to \
              that path, or unset proteus_profile to let this client record its own."
@@ -4194,7 +4265,6 @@ async fn wait_for_cover() {
     }
 
     info!(
-        library = %profile,
         budget_secs = COVER_WAIT_BUDGET.as_secs(),
         "proteus: waiting for the first cover trace before dialling (a paced bridge will \
          refuse an unpaced client outright, so connecting now would fail with no tunnel)"
@@ -4213,13 +4283,44 @@ async fn wait_for_cover() {
         }
     }
     warn!(
-        library = %profile,
         waited_secs = COVER_WAIT_BUDGET.as_secs(),
         "proteus: no cover recorded within the budget, dialling ANYWAY - if the bridge is \
          paced this will fail with zero bytes rather than connect unpaced. The usual cause is \
          that the cover sources are unreachable from this network: set proteus_sources to \
          your region or your own site list, or ship a library and point proteus_profile at it."
     );
+}
+
+// Transport errors can contain a URI, peer address or config path. Keep the
+// operation in the log message and emit only a closed set of failure classes.
+// Never echo the input, including on the unknown-error path.
+fn diagnostic_error(error: &impl std::fmt::Display) -> &'static str {
+    let reason = error.to_string().to_ascii_lowercase();
+    if reason.contains("timed out") || reason.contains("timeout") {
+        "timeout"
+    } else if reason.contains("refused") {
+        "refused"
+    } else if reason.contains("unreachable") || reason.contains("no route") {
+        "unreachable"
+    } else if reason.contains("resolve") || reason.contains("dns") {
+        "name resolution"
+    } else if reason.contains("permission denied") {
+        "permission denied"
+    } else if reason.contains("reset")
+        || reason.contains("closed")
+        || reason.contains("broken pipe")
+        || reason.contains("eof")
+    {
+        "connection closed"
+    } else if reason.contains("handshake") {
+        "handshake"
+    } else if reason.contains("token") || reason.contains("auth") {
+        "authentication"
+    } else if reason.contains("invalid") || reason.contains("malformed") {
+        "invalid input"
+    } else {
+        "other"
+    }
 }
 
 async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
@@ -4257,25 +4358,16 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
     wait_for_cover().await;
 
     info!(
-        local_bind = %local_bind,
+        local_bind = cli::listener_scope(&local_bind),
         entry_count = pool.len(),
         total_tokens = pool.total_tokens(),
         "mirage-client: accepting local connections"
     );
     for (i, e) in pool.entries.iter().enumerate() {
-        // Show first 16 hex chars of bridge_ed25519_pk as a short fingerprint.
-        // Operators can cross-reference with the bridge's own startup log.
-        let pk_fp = if e.bridge_ed25519_pk != [0u8; 32] {
-            format!("{}...", &hex::encode(e.bridge_ed25519_pk)[..16])
-        } else {
-            "(explicit-hex mode)".to_string()
-        };
         info!(
             idx = i,
-            bridge = %e.bridge_addr,
             mode = e.describe_mode(),
             tokens = e.token_count(),
-            bridge_pk = %pk_fp,
             port_hop = e.port_hop.is_some(),
             "pool entry"
         );
@@ -4394,7 +4486,7 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
     // API's guard; the safe default is 127.0.0.1.
     if !host_is_loopback(&local_bind) {
         warn!(
-            addr = %local_bind,
+            scope = cli::listener_scope(&local_bind),
             "local SOCKS5 proxy bound to a NON-loopback address - this is an OPEN, \
              unauthenticated proxy; anyone who can reach it tunnels traffic that exits \
              as YOU. Bind to 127.0.0.1 unless you have deliberately firewalled this port."
@@ -4402,7 +4494,7 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
     }
     let listener = TcpListener::bind(&local_bind)
         .await
-        .unwrap_or_else(|e| fatal(format!("bind {local_bind}: {e}")));
+        .unwrap_or_else(|e| fatal(format!("local_bind failed ({:?})", e.kind())));
 
     let start_time = std::time::Instant::now();
     if let Some(ref mgmt_bind) = management_bind {
@@ -4439,7 +4531,7 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
         let tun_pool = Arc::clone(&pool);
         tokio::spawn(async move {
             if let Err(e) = run_tun(tun_pool, tun_name, tun_address, tun_netmask, tun_mtu).await {
-                error!(error = %e, "TUN mode exited");
+                error!(error = diagnostic_error(&e), "TUN mode exited");
             }
         });
     }
@@ -4455,10 +4547,7 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
         let pf_pool = Arc::clone(&pool);
         tokio::spawn(async move {
             if let Some(idx) = pf_pool.pick_entry().await {
-                let (timeout, bridge) = {
-                    let e = &pf_pool.entries[idx];
-                    (e.handshake_timeout, e.bridge_addr.clone())
-                };
+                let timeout = pf_pool.entries[idx].handshake_timeout;
                 let t0 = Instant::now();
                 match get_or_create_carrier(&pf_pool.entries[idx], timeout).await {
                     Ok((_carrier, _fresh)) => {
@@ -4467,10 +4556,14 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
                         pf_pool
                             .record_latency(idx, t0.elapsed().as_millis() as u64)
                             .await;
-                        info!(bridge = %bridge, "egress preflight: tunnel verified");
+                        info!(entry_idx = idx, "egress preflight: tunnel verified");
                     }
                     Err(e) => {
-                        warn!(bridge = %bridge, error = %e, "egress preflight: no bridge reachable yet; will verify on first use");
+                        warn!(
+                            entry_idx = idx,
+                            error = diagnostic_error(&e),
+                            "egress preflight: no bridge reachable yet; will verify on first use"
+                        );
                         pf_pool.mark_failure(idx).await;
                     }
                 }
@@ -4482,7 +4575,10 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
         let (local, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(e) => {
-                error!(error = %e, "local accept failed; backing off");
+                error!(
+                    error = diagnostic_error(&e),
+                    "local accept failed; backing off"
+                );
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
@@ -4496,7 +4592,7 @@ async fn run_daemon(config: ClientConfig, management_bind: Option<String>) {
             total_sessions_clone.fetch_add(1, Ordering::Relaxed);
             let live = active_sessions_clone.fetch_add(1, Ordering::Relaxed) + 1;
             if let Err(e) = tunnel_one(local, peer, pool, live).await {
-                debug!(peer = %peer, error = %e, "tunnel ended with error");
+                debug!(error = diagnostic_error(&e), "tunnel ended with error");
             }
             active_sessions_clone.fetch_sub(1, Ordering::Relaxed);
         });
@@ -4671,32 +4767,28 @@ async fn get_or_create_carrier(
         entry.note_fs_dial_dead();
         return Err(format!("mux tag write: {e}"));
     }
-    let (conn, _acceptor) = MuxConnection::new(session, StreamRole::Initiator, mux_policy());
+    // A grant can wait through a long return-path gap on a paced link.
+    // Share a bounded reserve across downloads without changing initial credit.
+    let (conn, _acceptor) = if mirage_transport_reality::pacing_active() {
+        MuxConnection::with_receive_reserve(session, StreamRole::Initiator, mux_policy())
+    } else {
+        MuxConnection::new(session, StreamRole::Initiator, mux_policy())
+    };
     // The client never accepts peer-opened streams; dropping the acceptor makes
     // any (unexpected) inbound Begin be reset automatically.
     {
         let mut carriers = entry.mux_carriers.lock().await;
         carriers.push(conn.clone());
-        debug!(
-            bridge = %entry.bridge_addr,
-            carriers = carriers.len(),
-            "mux: established new carrier"
-        );
+        debug!(carriers = carriers.len(), "mux: established new carrier");
     }
     Ok((conn, true))
 }
 
 /// Jittered inter-attempt backoff for the bridge failover loops.
 ///
-/// Without it, a failed dial `continue`s to the next entry with no delay, so a
-/// censor that RSTs the first flow can watch one source IP burst STRUCTURALLY
-/// DIVERSE bearer classes (QUIC -> TLS -> opaque-TCP -> DNS -> HTTP) to the same
-/// destination within a few hundred milliseconds - a circumvention signature no
-/// real application produces (red-team completeness-critic A). A jittered,
-/// mildly-growing gap between attempts spreads the sequence out so it resembles
-/// a flaky-network app's retries rather than an automated multi-protocol sweep.
-/// Only incurred on failover (the happy path dials once), so it costs latency
-/// exactly when we most want to avoid looking like a probe.
+/// Immediate retries can produce a distinctive burst of connections over
+/// different transports to the same destination. The first attempt has no
+/// delay. Subsequent attempts use a gradually increasing delay with jitter.
 async fn failover_backoff(attempt: usize) -> Result<(), String> {
     let mut b = [0u8; 2];
     getrandom::fill(&mut b).map_err(|_| "failover entropy unavailable".to_string())?;
@@ -4820,7 +4912,10 @@ async fn run_tun(
              as root/Administrator (Linux: CAP_NET_ADMIN)."
         )
     })?;
-    info!(iface = %iface_name, %address, mtu, "TUN mode active: transparent system-wide VPN (routes installed, bridge excluded)");
+    info!(
+        mtu,
+        "TUN mode active: transparent system-wide VPN (routes installed, bridge excluded)"
+    );
     // `_routes` (the RouteGuard) stays live for the whole call below and is
     // dropped here on return, restoring the original routing table. The desktop
     // daemon runs until the process is killed, so pass a token that is never
@@ -4872,14 +4967,14 @@ where
                             if let Err(e) = tunnel_flow(pool, f).await {
                                 // Deanon: never record the user's destination, not even
                                 // at debug (matches the onion/SOCKS safe-logging policy).
-                                debug!(error = %e, "tun tcp flow ended");
+                                debug!(error = diagnostic_error(&e), "tun tcp flow ended");
                             }
                         });
                     }
                     mirage_tun::Flow::Udp(u) => {
                         tokio::spawn(async move {
                             if let Err(e) = tunnel_udp_flow(pool, u).await {
-                                debug!(error = %e, "tun udp flow ended");
+                                debug!(error = diagnostic_error(&e), "tun udp flow ended");
                             }
                         });
                     }
@@ -5028,15 +5123,13 @@ async fn tunnel_one_mux(
     let n = pool.len();
     let mut last_err = String::from("no healthy bridge entries");
     for attempt in 0..n {
-        // Spread failover attempts in time so a censor can't watch a sub-second
-        // sweep across diverse bearer classes to the same dest (critic-A).
         if attempt > 0 {
             failover_backoff(attempt).await?;
         }
         let idx = match pool.pick_entry().await {
             Some(i) => i,
             None => {
-                warn!(peer = %peer, attempt, "all bridge entries exhausted (mux)");
+                warn!(attempt, "all bridge entries exhausted (mux)");
                 break;
             }
         };
@@ -5045,7 +5138,12 @@ async fn tunnel_one_mux(
         let (carrier, fresh) = match get_or_create_carrier(entry, timeout).await {
             Ok(c) => c,
             Err(e) => {
-                warn!(peer = %peer, attempt, entry_idx = idx, bridge = %entry.bridge_addr, error = %e, "mux carrier establish failed; trying next");
+                warn!(
+                    attempt,
+                    entry_idx = idx,
+                    error = diagnostic_error(&e),
+                    "mux carrier establish failed; trying next"
+                );
                 pool.mark_failure(idx).await;
                 last_err = e;
                 continue;
@@ -5058,7 +5156,7 @@ async fn tunnel_one_mux(
         let opened = match tokio::time::timeout(timeout, carrier.open(target.clone())).await {
             Ok(r) => r,
             Err(_) => {
-                warn!(peer = %peer, attempt, entry_idx = idx, "mux open timed out; retrying");
+                warn!(attempt, entry_idx = idx, "mux open timed out; retrying");
                 // A FRESH carrier whose very first open round-trip never
                 // completes is the old-bridge-rejected-our-FS-msg-3 signature
                 // (it silently dropped/closed after the handshake). Downgrade.
@@ -5087,7 +5185,7 @@ async fn tunnel_one_mux(
                     pool.record_session_goodput(idx, up + down, started.elapsed())
                         .await;
                 }
-                return log_copy_result(peer, &entry.bridge_addr, res);
+                return log_copy_result(res);
             }
             Err(MuxConnError::Rejected(code)) => {
                 // The carrier is healthy but the bridge could not reach the
@@ -5108,7 +5206,11 @@ async fn tunnel_one_mux(
                 // (connect_fs returned locally; the bridge closed on the unknown
                 // message type, first observed here on the open's read).
                 // Downgrade this bridge to legacy so the retry reaches it.
-                warn!(peer = %peer, attempt, entry_idx = idx, "mux carrier closed mid-open; retrying");
+                warn!(
+                    attempt,
+                    entry_idx = idx,
+                    "mux carrier closed mid-open; retrying"
+                );
                 if fresh {
                     entry.note_fs_dial_dead();
                 }
@@ -5123,7 +5225,12 @@ async fn tunnel_one_mux(
                 continue;
             }
             Err(e) => {
-                warn!(peer = %peer, attempt, entry_idx = idx, error = %e, "mux open failed");
+                warn!(
+                    attempt,
+                    entry_idx = idx,
+                    error = diagnostic_error(&e),
+                    "mux open failed"
+                );
                 // Same reasoning as the Closed arm: a fresh carrier failing its
                 // first open is the old-bridge FS-rejection signature.
                 if fresh {
@@ -5206,7 +5313,7 @@ async fn tunnel_one(
     }
 
     if lreq.command == local_socks::LocalCommand::UdpAssociate {
-        return udp_associate(local, peer, pool).await;
+        return udp_associate(local, pool).await;
     }
 
     // Mux path (default): multiplex this CONNECT as a stream over a shared,
@@ -5228,14 +5335,13 @@ async fn tunnel_one(
     let mut last_err = String::from("no healthy bridge entries");
 
     for attempt in 0..n {
-        // Spread failover attempts (critic-A: no sub-second diverse-bearer sweep).
         if attempt > 0 {
             failover_backoff(attempt).await?;
         }
         let idx = match pool.pick_entry().await {
             Some(i) => i,
             None => {
-                warn!(peer = %peer, attempt, "all bridge entries exhausted");
+                warn!(attempt, "all bridge entries exhausted");
                 break;
             }
         };
@@ -5275,11 +5381,9 @@ async fn tunnel_one(
                 }
                 Err(e) => {
                     warn!(
-                        peer = %peer,
                         attempt,
                         entry_idx = idx,
-                        bridge = %entry.bridge_addr,
-                        error = %e,
+                        error = diagnostic_error(&e),
                         "hysteria2 connect failed; trying next"
                     );
                     pool.mark_failure(idx).await;
@@ -5301,11 +5405,9 @@ async fn tunnel_one(
                 }
                 Err(e) => {
                     warn!(
-                        peer = %peer,
                         attempt,
                         entry_idx = idx,
-                        bridge = %entry.bridge_addr,
-                        error = %e,
+                        error = diagnostic_error(&e),
                         "h3 connect failed"
                     );
                     pool.mark_failure(idx).await;
@@ -5326,7 +5428,12 @@ async fn tunnel_one(
                     return Ok(());
                 }
                 Err(e) => {
-                    warn!(peer = %peer, attempt, entry_idx = idx, bridge = %entry.bridge_addr, error = %e, "dnstt connect failed");
+                    warn!(
+                        attempt,
+                        entry_idx = idx,
+                        error = diagnostic_error(&e),
+                        "dnstt connect failed"
+                    );
                     pool.mark_failure(idx).await;
                     last_err = format!("dnstt {}: {e}", entry.bridge_addr);
                     return Err(format!("all bridge entries failed: {last_err}"));
@@ -5346,11 +5453,9 @@ async fn tunnel_one(
                 }
                 Err(e) => {
                     warn!(
-                        peer = %peer,
                         attempt,
                         entry_idx = idx,
-                        bridge = %entry.bridge_addr,
-                        error = %e,
+                        error = diagnostic_error(&e),
                         "meek connect failed"
                     );
                     pool.mark_failure(idx).await;
@@ -5372,11 +5477,9 @@ async fn tunnel_one(
                 }
                 Err(e) => {
                     warn!(
-                        peer = %peer,
                         attempt,
                         entry_idx = idx,
-                        bridge = %entry.bridge_addr,
-                        error = %e,
+                        error = diagnostic_error(&e),
                         "webrtc connect failed"
                     );
                     pool.mark_failure(idx).await;
@@ -5397,11 +5500,9 @@ async fn tunnel_one(
                 }
                 Err(e) => {
                     warn!(
-                        peer = %peer,
                         attempt,
                         entry_idx = idx,
-                        bridge = %entry.bridge_addr,
-                        error = %e,
+                        error = diagnostic_error(&e),
                         "doh connect failed"
                     );
                     pool.mark_failure(idx).await;
@@ -5452,11 +5553,7 @@ async fn tunnel_one(
             match TcpStream::connect(addr.as_str()).await {
                 Ok(bridge_sock) => {
                     if addr != &entry.bridge_addr {
-                        debug!(
-                            peer = %peer,
-                            derived_addr = %addr,
-                            "port-hop: connected on derived port"
-                        );
+                        debug!(entry_idx = idx, "port-hop: connected on derived port");
                     }
                     pool.record_latency(idx, t0.elapsed().as_millis() as u64)
                         .await;
@@ -5466,17 +5563,15 @@ async fn tunnel_one(
                     return dial_with_sock(local, peer, entry, &extra_hops, bridge_sock).await;
                 }
                 Err(e) => {
-                    debug!(addr = %addr, error = %e, "TCP connect candidate failed");
+                    debug!(entry_idx = idx, error = ?e.kind(), "TCP connect candidate failed");
                     tcp_err = Some(e.to_string());
                 }
             }
         }
         // All candidates for this entry failed.
         warn!(
-            peer = %peer,
             attempt,
             entry_idx = idx,
-            bridge = %entry.bridge_addr,
             candidates = candidate_addrs.len(),
             "all TCP candidates failed for this entry"
         );
@@ -6030,7 +6125,6 @@ async fn open_udp_relay_session(
 ) -> Result<SessionStream<DuplexStream>, String> {
     let mut last_err = String::from("no eligible bridge entries for UDP relay");
     for attempt in 0..pool.len() {
-        // Spread failover attempts (critic-A: no sub-second diverse-bearer sweep).
         if attempt > 0 {
             failover_backoff(attempt).await?;
         }
@@ -6076,11 +6170,7 @@ async fn open_udp_relay_session(
 /// its address, open a Mirage relay session to the bridge's UDP relay, and pump
 /// datagrams both ways (UDP-over-TCP). The TCP control connection `local` stays
 /// open; its close tears the association down (per the SOCKS5 spec).
-async fn udp_associate(
-    mut local: TcpStream,
-    peer: std::net::SocketAddr,
-    pool: Arc<EntryPool>,
-) -> Result<(), String> {
+async fn udp_associate(mut local: TcpStream, pool: Arc<EntryPool>) -> Result<(), String> {
     let udp = tokio::net::UdpSocket::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("udp bind: {e}"))?;
@@ -6091,7 +6181,7 @@ async fn udp_associate(
 
     let timeout = Duration::from_secs(15);
     let session = open_udp_relay_session(&pool, timeout).await?;
-    info!(peer = %peer, relay = %relay_addr, "udp-over-tcp association established");
+    info!("udp-over-tcp association established");
 
     // Split the session into UdpFramer halves: app datagrams (already in
     // SOCKS5-UDP wire format, which is exactly the bridge's framed format) are
@@ -6160,7 +6250,7 @@ async fn udp_associate(
     let _ = local.read(&mut probe).await;
     uplink.abort();
     downlink.abort();
-    info!(peer = %peer, "udp-over-tcp association closed");
+    info!("udp-over-tcp association closed");
     Ok(())
 }
 
@@ -6276,12 +6366,7 @@ async fn dial_hysteria2(
     .map_err(|_| format!("handshake timed out after {timeout:?}"))?
     .map_err(|e| format!("handshake: {e}"))?;
 
-    info!(
-        peer = %peer,
-        bridge = %entry.bridge_addr,
-        transport = "hysteria2",
-        "session established; tunneling"
-    );
+    info!(transport = "hysteria2", "session established; tunneling");
 
     if entry.circuit_relay {
         run_circuit_relay(local, peer, session, entry, extra_hops).await
@@ -6289,7 +6374,7 @@ async fn dial_hysteria2(
         let res = counted_copy(&mut local, &mut session).await;
         let _ = session.shutdown().await;
         let _ = local.shutdown().await;
-        log_copy_result(peer, &entry.bridge_addr, res)
+        log_copy_result(res)
     }
 }
 
@@ -6364,12 +6449,7 @@ async fn dial_h3(
     .map_err(|_| format!("handshake timed out after {timeout:?}"))?
     .map_err(|e| format!("handshake: {e}"))?;
 
-    info!(
-        peer = %peer,
-        bridge = %entry.bridge_addr,
-        transport = "h3",
-        "session established; tunneling"
-    );
+    info!(transport = "h3", "session established; tunneling");
 
     if entry.circuit_relay {
         run_circuit_relay(local, peer, session, entry, extra_hops).await
@@ -6377,7 +6457,7 @@ async fn dial_h3(
         let res = counted_copy(&mut local, &mut session).await;
         let _ = session.shutdown().await;
         let _ = local.shutdown().await;
-        log_copy_result(peer, &entry.bridge_addr, res)
+        log_copy_result(res)
     }
 }
 
@@ -6405,19 +6485,14 @@ async fn dial_dnstt(
     .await
     .map_err(|_| format!("handshake timed out after {timeout:?}"))?
     .map_err(|e| format!("handshake: {e}"))?;
-    info!(
-        peer = %peer,
-        bridge = %entry.bridge_addr,
-        transport = "dnstt",
-        "session established; tunneling"
-    );
+    info!(transport = "dnstt", "session established; tunneling");
     if entry.circuit_relay {
         run_circuit_relay(local, peer, session, entry, extra_hops).await
     } else {
         let res = counted_copy(&mut local, &mut session).await;
         let _ = session.shutdown().await;
         let _ = local.shutdown().await;
-        log_copy_result(peer, &entry.bridge_addr, res)
+        log_copy_result(res)
     }
 }
 
@@ -6485,12 +6560,7 @@ async fn dial_meek(
     .map_err(|_| format!("meek: handshake timed out after {timeout:?}"))?
     .map_err(|e| format!("meek: handshake: {e}"))?;
 
-    info!(
-        peer = %peer,
-        bridge = %entry.bridge_addr,
-        transport = "meek",
-        "session established; tunneling"
-    );
+    info!(transport = "meek", "session established; tunneling");
 
     if entry.circuit_relay {
         run_circuit_relay(local, peer, session, entry, extra_hops).await
@@ -6498,7 +6568,7 @@ async fn dial_meek(
         let res = counted_copy(&mut local, &mut session).await;
         let _ = session.shutdown().await;
         let _ = local.shutdown().await;
-        log_copy_result(peer, &entry.bridge_addr, res)
+        log_copy_result(res)
     }
 }
 
@@ -6553,12 +6623,7 @@ async fn dial_webrtc(
         .map_err(|_| format!("webrtc: handshake timed out after {timeout:?}"))?
         .map_err(|e| format!("webrtc: handshake: {e}"))?;
 
-        info!(
-            peer = %peer,
-            bridge = %entry.bridge_addr,
-            transport = "webrtc",
-            "session established; tunneling"
-        );
+        info!(transport = "webrtc", "session established; tunneling");
 
         if entry.circuit_relay {
             run_circuit_relay(local, peer, session, entry, extra_hops).await
@@ -6566,7 +6631,7 @@ async fn dial_webrtc(
             let res = counted_copy(&mut local, &mut session).await;
             let _ = session.shutdown().await;
             let _ = local.shutdown().await;
-            log_copy_result(peer, &entry.bridge_addr, res)
+            log_copy_result(res)
         }
     }
 }
@@ -6625,12 +6690,7 @@ async fn dial_doh(
     .map_err(|_| format!("doh: handshake timed out after {timeout:?}"))?
     .map_err(|e| format!("doh: handshake: {e}"))?;
 
-    info!(
-        peer = %peer,
-        bridge = %entry.bridge_addr,
-        transport = "doh",
-        "session established; tunneling"
-    );
+    info!(transport = "doh", "session established; tunneling");
 
     if entry.circuit_relay {
         run_circuit_relay(local, peer, session, entry, extra_hops).await
@@ -6638,7 +6698,7 @@ async fn dial_doh(
         let res = counted_copy(&mut local, &mut session).await;
         let _ = session.shutdown().await;
         let _ = local.shutdown().await;
-        log_copy_result(peer, &entry.bridge_addr, res)
+        log_copy_result(res)
     }
 }
 
@@ -6717,9 +6777,7 @@ async fn dial_with_sock(
             .await
             .map_err(|e| {
                 warn!(
-                    peer = %peer,
-                    bridge = %entry.bridge_addr,
-                    error = %e,
+                    error = diagnostic_error(&e),
                     "ss2022 carrier handshake failed"
                 );
                 format!("ss2022: {e}")
@@ -6742,19 +6800,14 @@ async fn dial_with_sock(
             .await
             .map_err(|_| format!("handshake timed out after {timeout:?}"))?
             .map_err(|e| format!("handshake: {e}"))?;
-            info!(
-                peer = %peer,
-                bridge = %entry.bridge_addr,
-                transport = "ss2022",
-                "session established; tunneling"
-            );
+            info!(transport = "ss2022", "session established; tunneling");
             if entry.circuit_relay {
                 run_circuit_relay(local, peer, session, entry, extra_hops).await
             } else {
                 let res = counted_copy(&mut local, &mut session).await;
                 let _ = session.shutdown().await;
                 let _ = local.shutdown().await;
-                log_copy_result(peer, &entry.bridge_addr, res)
+                log_copy_result(res)
             }
         }
 
@@ -6774,9 +6827,7 @@ async fn dial_with_sock(
             .await
             .map_err(|e| {
                 warn!(
-                    peer = %peer,
-                    bridge = %entry.bridge_addr,
-                    error = %e,
+                    error = diagnostic_error(&e),
                     "websocket carrier handshake failed"
                 );
                 format!("websocket: {e}")
@@ -6801,19 +6852,14 @@ async fn dial_with_sock(
             .await
             .map_err(|_| format!("handshake timed out after {timeout:?}"))?
             .map_err(|e| format!("handshake: {e}"))?;
-            info!(
-                peer = %peer,
-                bridge = %entry.bridge_addr,
-                transport = "websocket",
-                "session established; tunneling"
-            );
+            info!(transport = "websocket", "session established; tunneling");
             if entry.circuit_relay {
                 run_circuit_relay(local, peer, session, entry, extra_hops).await
             } else {
                 let res = counted_copy(&mut local, &mut session).await;
                 let _ = session.shutdown().await;
                 let _ = local.shutdown().await;
-                log_copy_result(peer, &entry.bridge_addr, res)
+                log_copy_result(res)
             }
         }
 
@@ -6863,19 +6909,14 @@ async fn dial_with_sock(
             .await
             .map_err(|_| format!("handshake timed out after {timeout:?}"))?
             .map_err(|e| format!("handshake: {e}"))?;
-            info!(
-                peer = %peer,
-                bridge = %entry.bridge_addr,
-                transport = "reality",
-                "session established; tunneling"
-            );
+            info!(transport = "reality", "session established; tunneling");
             if entry.circuit_relay {
                 run_circuit_relay(local, peer, session, entry, extra_hops).await
             } else {
                 let res = counted_copy(&mut local, &mut session).await;
                 let _ = session.shutdown().await;
                 let _ = local.shutdown().await;
-                log_copy_result(peer, &entry.bridge_addr, res)
+                log_copy_result(res)
             }
         }
 
@@ -6889,19 +6930,14 @@ async fn dial_with_sock(
             .await
             .map_err(|_| format!("handshake timed out after {timeout:?}"))?
             .map_err(|e| format!("handshake: {e}"))?;
-            info!(
-                peer = %peer,
-                bridge = %entry.bridge_addr,
-                transport = "raw",
-                "session established; tunneling"
-            );
+            info!(transport = "raw", "session established; tunneling");
             if entry.circuit_relay {
                 run_circuit_relay(local, peer, session, entry, extra_hops).await
             } else {
                 let res = counted_copy(&mut local, &mut session).await;
                 let _ = session.shutdown().await;
                 let _ = local.shutdown().await;
-                log_copy_result(peer, &entry.bridge_addr, res)
+                log_copy_result(res)
             }
         }
 
@@ -7230,6 +7266,7 @@ where
     let (mlkem_ss, binding) = init
         .circuit_hop_binding()
         .map_err(|e| format!("extend binding: {e}"))?;
+    let hop_keys = derive_hop_keys_from_handshake(mlkem_ss, &binding);
     let (msg3, _keys) = init
         .write_message_3()
         .map_err(|e| format!("extend msg3: {e}"))?;
@@ -7247,7 +7284,7 @@ where
         .map_err(|e| format!("EXTEND_FINISH write: {e}"))?;
     }
 
-    Ok(derive_hop_keys_from_handshake(&mlkem_ss, &binding))
+    Ok(hop_keys)
 }
 
 /// Onion-seal a control sub-cell across the current circuit and write it as a
@@ -7487,7 +7524,7 @@ where
     let (mlkem_ss, circuit_binding) = initiator
         .circuit_hop_binding()
         .map_err(|e| format!("circuit_hop_binding (peer={peer}): {e}"))?;
-    let entry_hop_keys = derive_hop_keys_from_handshake(&mlkem_ss, &circuit_binding);
+    let entry_hop_keys = derive_hop_keys_from_handshake(mlkem_ss, &circuit_binding);
 
     // Build the onion circuit: hop 0 (the directly-dialled entry) plus each
     // additional hop via EXTEND. A 2+-hop circuit gives the anonymity property -
@@ -7518,7 +7555,7 @@ where
             .extend(keys)
             .map_err(|e| format!("circuit hop{} keys (peer={peer}): {e}", i + 1))?;
     }
-    info!(peer = %peer, hops = circuit.hop_count(), "onion circuit built");
+    info!(hops = circuit.hop_count(), "onion circuit built");
 
     // 3. Send CMD_RELAY (BEGIN host:port), onion-sealed across all hops.
     let stream_id: u16 = {
@@ -7554,12 +7591,7 @@ where
     // INFO. This runs on the user's own device; a seized/inspected client log
     // must not become a plaintext record of where the user connected. The
     // destination is available at debug for local troubleshooting only.
-    info!(
-        peer = %peer,
-        bridge = %entry.bridge_addr,
-        circ_id,
-        "circuit established; relaying"
-    );
+    info!(circ_id, "circuit established; relaying");
     // Deanon: a seized client device must not be a log of where the user went.
     // Do NOT record the destination host/port (not even at debug).
     debug!(circ_id, "circuit target established");
@@ -7608,7 +7640,7 @@ where
             n = local.read(&mut local_buf), if !local_eof => {
                 match n {
                     Err(e) => {
-                        debug!(peer = %peer, error = %e, "local read error; closing circuit");
+                        debug!(error = diagnostic_error(&e), "local read error; closing circuit");
                         break;
                     }
                     Ok(0) => {
@@ -7652,7 +7684,7 @@ where
                 let cell = match cell_res {
                     Ok(c) => c,
                     Err(e) => {
-                        debug!(peer = %peer, error = %e, "session read error");
+                        debug!(error = diagnostic_error(&e), "session read error");
                         break;
                     }
                 };
@@ -7662,7 +7694,7 @@ where
                 let plaintext = match circuit.relay_open(&cell.body) {
                     Ok(p) => p,
                     Err(e) => {
-                        warn!(peer = %peer, error = %e, "relay_open failed; closing");
+                        warn!(error = diagnostic_error(&e), "relay_open failed; closing");
                         break;
                     }
                 };
@@ -7689,30 +7721,51 @@ where
     Ok(())
 }
 
-/// Process-wide tunneled-byte counters, surfaced via the management API +
-/// `mirage-client status`. `UP` = client->bridge (upload), `DOWN` =
-/// bridge->client (download). Relaxed ordering is fine - these are monotonic
-/// observability counters, not synchronization.
-static TOTAL_BYTES_UP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static TOTAL_BYTES_DOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Wraps the APP-SIDE stream of a tunnel copy (the SOCKS client or the TUN flow)
-/// and tallies bytes into the process-wide counters AS THEY FLOW, not at close.
-/// The app side is copied both ways, so reading from it is upload (app->bridge)
-/// and writing to it is download (bridge->app). This makes the live throughput
-/// readout (management API + GUI) reflect an in-progress transfer instead of
-/// only jumping when the connection ends. Covers every carrier + TUN uniformly.
-struct CountingStream<S> {
-    inner: S,
+/// Application stream totals for the process. Only app reads and app writes
+/// drive live rates. A separate pair records bytes left inside a finished copy.
+#[derive(Default)]
+struct CopyCounters {
+    up: AtomicU64,
+    down: AtomicU64,
+    discarded_up: AtomicU64,
+    discarded_down: AtomicU64,
 }
 
-impl<S> CountingStream<S> {
-    fn new(inner: S) -> Self {
-        Self { inner }
+static COPY_COUNTERS: CopyCounters = CopyCounters {
+    up: AtomicU64::new(0),
+    down: AtomicU64::new(0),
+    discarded_up: AtomicU64::new(0),
+    discarded_down: AtomicU64::new(0),
+};
+
+/// Each endpoint counts successful transfers locally. Only the application
+/// endpoint also updates the shared counters as bytes move.
+struct CountingStream<'a, S> {
+    inner: S,
+    live: Option<&'a CopyCounters>,
+    bytes_read: u64,
+    bytes_written: u64,
+}
+
+impl<'a, S> CountingStream<'a, S> {
+    fn new(inner: S, live: Option<&'a CopyCounters>) -> Self {
+        Self {
+            inner,
+            live,
+            bytes_read: 0,
+            bytes_written: 0,
+        }
+    }
+
+    fn record_write(&mut self, n: usize) {
+        self.bytes_written = self.bytes_written.saturating_add(n as u64);
+        if let Some(counters) = self.live {
+            counters.down.fetch_add(n as u64, Ordering::Relaxed);
+        }
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<S> {
+impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<'_, S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -7722,15 +7775,16 @@ impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<S> {
         let r = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
         if let std::task::Poll::Ready(Ok(())) = &r {
             let n = buf.filled().len() - before;
-            if n > 0 {
-                TOTAL_BYTES_UP.fetch_add(n as u64, Ordering::Relaxed);
+            self.bytes_read = self.bytes_read.saturating_add(n as u64);
+            if let Some(counters) = self.live {
+                counters.up.fetch_add(n as u64, Ordering::Relaxed);
             }
         }
         r
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<'_, S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -7738,7 +7792,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
     ) -> std::task::Poll<std::io::Result<usize>> {
         let r = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
         if let std::task::Poll::Ready(Ok(n)) = &r {
-            TOTAL_BYTES_DOWN.fetch_add(*n as u64, Ordering::Relaxed);
+            self.record_write(*n);
         }
         r
     }
@@ -7749,7 +7803,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
     ) -> std::task::Poll<std::io::Result<usize>> {
         let r = std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
         if let std::task::Poll::Ready(Ok(n)) = &r {
-            TOTAL_BYTES_DOWN.fetch_add(*n as u64, Ordering::Relaxed);
+            self.record_write(*n);
         }
         r
     }
@@ -7770,14 +7824,70 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
     }
 }
 
+/// Both copiers can exit with a partially written buffer. The idle path can
+/// even return Ok in that case. Settle once when the future ends or is dropped,
+/// using actual accepted writes in each direction. A write accepted by the
+/// session may still be queued downstream, outside this accounting boundary.
+struct CopyGuard<'a, A, B> {
+    app: CountingStream<'a, A>,
+    session: CountingStream<'a, B>,
+    counters: &'a CopyCounters,
+}
+
+impl<A, B> Drop for CopyGuard<'_, A, B> {
+    fn drop(&mut self) {
+        let up = self
+            .app
+            .bytes_read
+            .saturating_sub(self.session.bytes_written);
+        let down = self
+            .session
+            .bytes_read
+            .saturating_sub(self.app.bytes_written);
+        if up != 0 {
+            self.counters.discarded_up.fetch_add(up, Ordering::Relaxed);
+        }
+        if down != 0 {
+            self.counters
+                .discarded_down
+                .fetch_add(down, Ordering::Relaxed);
+        }
+    }
+}
+
+impl CopyCounters {
+    async fn copy<A, B>(
+        &self,
+        app: A,
+        session: B,
+        idle: Option<Duration>,
+    ) -> std::io::Result<(u64, u64)>
+    where
+        A: AsyncRead + AsyncWrite + Unpin,
+        B: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut guard = CopyGuard {
+            app: CountingStream::new(app, Some(self)),
+            session: CountingStream::new(session, None),
+            counters: self,
+        };
+        match idle {
+            Some(timeout) => {
+                mirage_socks5::copy_bidirectional_idle(&mut guard.app, &mut guard.session, timeout)
+                    .await
+            }
+            None => copy_bidirectional(&mut guard.app, &mut guard.session).await,
+        }
+    }
+}
+
 /// `copy_bidirectional` with live byte accounting on the app side.
 async fn counted_copy<A, B>(a: &mut A, b: &mut B) -> std::io::Result<(u64, u64)>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut counted = CountingStream::new(a);
-    copy_bidirectional(&mut counted, b).await
+    COPY_COUNTERS.copy(a, b, None).await
 }
 
 /// Idle-aware bidirectional copy (SOCKS mux + TUN) with live app-side accounting.
@@ -7786,20 +7896,14 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    mirage_socks5::copy_bidirectional_idle(CountingStream::new(a), b, idle).await
+    COPY_COUNTERS.copy(a, b, Some(idle)).await
 }
 
-fn log_copy_result(
-    peer: std::net::SocketAddr,
-    bridge: &str,
-    res: Result<(u64, u64), std::io::Error>,
-) -> Result<(), String> {
+fn log_copy_result(res: Result<(u64, u64), std::io::Error>) -> Result<(), String> {
     match res {
         Ok((l2s, s2l)) => {
             // Bytes were already tallied live by CountingStream; here we only log.
             info!(
-                peer = %peer,
-                bridge = %bridge,
                 local_to_session_bytes = l2s,
                 session_to_local_bytes = s2l,
                 "tunnel closed cleanly"
@@ -7807,7 +7911,7 @@ fn log_copy_result(
             Ok(())
         }
         Err(e) => {
-            warn!(peer = %peer, bridge = %bridge, error = %e, "copy ended with error");
+            warn!(error = ?e.kind(), "copy ended with error");
             Err(format!("copy: {e}"))
         }
     }
@@ -7831,7 +7935,7 @@ async fn run_cover_traffic(local_bind: String, policy: CoverPolicy) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let read_total =
-        || TOTAL_BYTES_UP.load(Ordering::Relaxed) + TOTAL_BYTES_DOWN.load(Ordering::Relaxed);
+        || COPY_COUNTERS.up.load(Ordering::Relaxed) + COPY_COUNTERS.down.load(Ordering::Relaxed);
     let mut last_total = read_total();
     // Cumulative bytes WE injected as cover, and how much of that we've already
     // excluded from the activity signal. The difference cancels our own cover
@@ -7877,7 +7981,11 @@ async fn run_cover_traffic(local_bind: String, policy: CoverPolicy) {
                 }
                 Err(e) => {
                     // A failed decoy fetch is non-fatal; still space out the next.
-                    debug!(dest = %dest, error = %e, "cover fetch failed");
+                    debug!(
+                        destination_idx,
+                        error = diagnostic_error(&e),
+                        "cover fetch failed"
+                    );
                     scheduler.record_cover(0, std::time::Instant::now());
                 }
             }
@@ -8115,20 +8223,11 @@ async fn probe_all_entries(pool: &EntryPool, probe_timeout: Duration, stagger_ma
             match maybe_ms {
                 Some(ms) => {
                     pool.mark_healthy(idx, ms).await;
-                    info!(
-                        idx,
-                        bridge = %pool.entries[idx].bridge_addr,
-                        latency_ms = ms,
-                        "probe: bridge reachable"
-                    );
+                    info!(idx, latency_ms = ms, "probe: bridge reachable");
                 }
                 None => {
                     pool.mark_failure(idx).await; // only fails if all candidates fail
-                    warn!(
-                        idx,
-                        bridge = %pool.entries[idx].bridge_addr,
-                        "probe: bridge unreachable"
-                    );
+                    warn!(idx, "probe: bridge unreachable");
                 }
             }
         }
@@ -8263,7 +8362,7 @@ async fn tcp_connect_to_entry(entry: &BridgeEntry, timeout: Duration) -> Result<
                 return Ok(sock);
             }
             Ok(Err(e)) => last_err = e.to_string(),
-            Err(_) => last_err = format!("timeout connecting to {addr}"),
+            Err(_) => last_err = "timeout".to_string(),
         }
     }
     Err(format!("TCP connect failed: {last_err}"))
@@ -8543,13 +8642,16 @@ fn push_tokens_to_entry(
                     deque.push_back(t);
                 }
             }
-            info!(bridge = %entry.bridge_addr, fresh_tokens = count, "{op}: tokens stored");
+            info!(fresh_tokens = count, "{op}: tokens stored");
         }
         Ok(_) => {
-            info!(bridge = %entry.bridge_addr, "{op}: no tokens returned");
+            info!("{op}: no tokens returned");
         }
         Err(e) => {
-            warn!(bridge = %entry.bridge_addr, error = %e, "{op}: failed; relying on bootstrap pool");
+            warn!(
+                error = diagnostic_error(&e),
+                "{op}: failed; relying on bootstrap pool"
+            );
         }
     }
 }
@@ -8803,7 +8905,6 @@ async fn refresh_low_entries(pool: &EntryPool, timeout: Duration) {
             .unwrap_or(usize::MAX); // poisoned = skip
         if current_len <= FRESH_TOKEN_LOW_WATERMARK {
             debug!(
-                bridge = %entry.bridge_addr,
                 fresh_remaining = current_len,
                 "refresh: fresh token deque low; requesting more"
             );
@@ -8835,6 +8936,18 @@ async fn serve_management(
     local_bind: String,
     paranoid: bool,
 ) {
+    use mirage_common::management::{InstanceId, INSTANCE_ENV};
+
+    let instance = match std::env::var_os(INSTANCE_ENV) {
+        None => None,
+        Some(value) => {
+            let Some(id) = value.to_str().and_then(InstanceId::parse) else {
+                warn!("invalid desktop launch label; management API disabled");
+                return;
+            };
+            Some(id)
+        }
+    };
     // RT #10: the management API exposes session stats AND the live bridge
     // list (IPs + ports) with no authentication. It is a MACHINE-LOCAL API;
     // binding it to a non-loopback address publishes the fleet to the
@@ -8842,18 +8955,25 @@ async fn serve_management(
     // cross-origin browser reads, but a non-loopback bind is a direct leak).
     if !host_is_loopback(&bind) {
         warn!(
-            addr = %bind,
+            scope = cli::listener_scope(&bind),
             "management API bound to a NON-loopback address - it serves the live bridge list \
              unauthenticated. Bind to 127.0.0.1 and firewall the port."
         );
     }
     let listener = match TcpListener::bind(&bind).await {
         Ok(l) => {
-            info!(addr = %bind, "management API listening");
+            info!(
+                scope = cli::listener_scope(&bind),
+                "management API listening"
+            );
             l
         }
         Err(e) => {
-            warn!(addr = %bind, error = %e, "management: bind failed; management API disabled");
+            warn!(
+                scope = cli::listener_scope(&bind),
+                error = diagnostic_error(&e),
+                "management: bind failed; management API disabled"
+            );
             return;
         }
     };
@@ -8869,9 +8989,28 @@ async fn serve_management(
         let start = start_time;
         let lb = local_bind.clone();
         tokio::spawn(async move {
+            // A request can span TCP reads. Do not dispatch a partial path
+            // or inspect a body for headers. Bound the whole read in time.
             let mut buf = [0u8; 512];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req = std::str::from_utf8(&buf[..n]).unwrap_or("");
+            let Ok(Some(end)) = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut used = 0;
+                while used < buf.len() {
+                    let n = sock.read(&mut buf[used..]).await.ok()?;
+                    if n == 0 {
+                        break;
+                    }
+                    used += n;
+                    if let Some(end) = buf[..used].windows(4).position(|w| w == b"\r\n\r\n") {
+                        return Some(end);
+                    }
+                }
+                None
+            })
+            .await
+            else {
+                return;
+            };
+            let req = std::str::from_utf8(&buf[..end]).unwrap_or("");
 
             // DNS-rebinding defense (RT #10): a malicious web page can make
             // its domain resolve to 127.0.0.1 to defeat the same-origin
@@ -8902,7 +9041,11 @@ async fn serve_management(
             // Host-loopback check above already blocks DNS-rebinding. Impact is
             // low regardless (it only makes the client look for bridges), but a
             // read-only API earns a state-change guard.
-            if path == "/api/rediscover" {
+            let rediscover = match instance {
+                Some(id) => path == id.rediscover_path(),
+                None => path == "/api/rediscover",
+            };
+            if rediscover {
                 let has_ctrl = req
                     .lines()
                     .any(|l| l.to_ascii_lowercase().starts_with("x-mirage-control:"));
@@ -8929,35 +9072,43 @@ async fn serve_management(
 
             let body = match path {
                 "/api/status" => {
-                    let uptime = start.elapsed().as_secs();
                     let (mux_carriers, mux_streams) = pool.mux_totals().await;
                     let (egress_verified, egress_since) = pool.egress_status();
                     let discovery_channels = pool.discovery_channels().to_vec();
                     let discovered_count = pool.discovered_count().await;
                     let discovery_active = pool.discovery_active();
-                    serde_json::json!({
-                        "version": env!("CARGO_PKG_VERSION"),
-                        "local_bind": lb,
-                        "active_sessions": active.load(Ordering::Relaxed),
-                        "total_sessions": total.load(Ordering::Relaxed),
-                        "uptime_secs": uptime,
-                        "total_bytes_up": TOTAL_BYTES_UP.load(Ordering::Relaxed),
-                        "total_bytes_down": TOTAL_BYTES_DOWN.load(Ordering::Relaxed),
-                        "mux_carriers": mux_carriers,
-                        "mux_streams": mux_streams,
-                        // Verified-connected egress gate: `true` once a Mirage
-                        // tunnel handshake has completed. The GUI / OS kill-switch
-                        // consume this to arm or release egress.
-                        "egress_verified": egress_verified,
-                        "egress_verified_since_unix": egress_since,
-                        // Discovery status for the GUI's rendezvous panel.
-                        "discovery_channels": discovery_channels,
-                        "discovered_count": discovered_count,
-                        "discovery_active": discovery_active,
-                        // Whether the strong (Reality + replay + fail-closed) posture is on.
-                        "paranoid": paranoid,
-                    })
-                    .to_string()
+                    // Keep the timestamp adjacent to the counters, after all
+                    // potentially slow lookups and before JSON or socket I/O.
+                    let elapsed = start.elapsed();
+                    let total_bytes_up = COPY_COUNTERS.up.load(Ordering::Relaxed);
+                    let total_bytes_down = COPY_COUNTERS.down.load(Ordering::Relaxed);
+                    let report = mirage_common::management::Status {
+                        schema_version: Some(mirage_common::management::STATUS_SCHEMA),
+                        version: env!("CARGO_PKG_VERSION").into(),
+                        local_bind: lb,
+                        active_sessions: active.load(Ordering::Relaxed) as u64,
+                        total_sessions: total.load(Ordering::Relaxed) as u64,
+                        uptime_secs: elapsed.as_secs(),
+                        sample_elapsed_us: Some(elapsed.as_micros() as u64),
+                        total_bytes_up,
+                        total_bytes_down,
+                        copy_discarded_bytes_up: Some(
+                            COPY_COUNTERS.discarded_up.load(Ordering::Relaxed),
+                        ),
+                        copy_discarded_bytes_down: Some(
+                            COPY_COUNTERS.discarded_down.load(Ordering::Relaxed),
+                        ),
+                        mux_carriers: mux_carriers as u64,
+                        mux_streams: u64::from(mux_streams),
+                        egress_verified,
+                        egress_verified_since_unix: egress_since,
+                        discovery_channels,
+                        discovered_count: discovered_count as u64,
+                        discovery_active,
+                        paranoid,
+                    };
+                    serde_json::to_string(&report)
+                        .expect("status contains only JSON-compatible fields")
                 }
                 "/api/bridges" => {
                     let stats = pool.bridge_stats().await;
@@ -8974,8 +9125,11 @@ async fn serve_management(
             // must rely on the browser same-origin policy to block a malicious
             // web page from reading the bridge list cross-origin. A wildcard
             // CORS header previously opted every web page in.
+            let instance_header = instance
+                .map(|id| format!("X-Mirage-Instance: {id}\r\n"))
+                .unwrap_or_default();
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\n{instance_header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
                 body.len(),
                 body
             );
@@ -8989,7 +9143,7 @@ fn fatal<S: Into<String>>(msg: S) -> ! {
     std::process::exit(2);
 }
 
-// -- `mirage-client connect <invite>` ---------------------------------------
+// -- `mirage-client connect` / `mirage-client doctor` -------------------------
 
 /// Build the connect-mode config JSON from an invite + convenience flags.
 /// Pure (no validation/exit) so it's unit-testable; serde fills every other
@@ -9011,143 +9165,32 @@ fn connect_config_json(
     cfg
 }
 
-/// Resolve the invite from argv, reading stdin when the positional arg is `-`.
-/// A literal invite on argv triggers a warning (it is world-visible in the
-/// process list); `-` reads one line from stdin, which is not.
-fn read_invite_from_argv_or_stdin(argv: &[String]) -> String {
-    match argv.get(2) {
-        Some(s) if s == "-" => {
-            use std::io::BufRead;
-            let mut line = String::new();
-            if std::io::stdin().lock().read_line(&mut line).is_err() || line.trim().is_empty() {
-                eprintln!("error: no invite on stdin (expected `mirage://...`)");
-                std::process::exit(2);
-            }
-            line.trim().to_string()
-        }
-        Some(s) if !s.starts_with('-') => {
-            eprintln!(
-                "warning: the invite is a bearer credential and was passed on the command \
-                 line, where any local user can read it via `ps`. Prefer `MIRAGE_INVITE=... \
-                 mirage-client connect` or piping it: `... | mirage-client connect -`."
-            );
-            s.clone()
-        }
-        _ => {
-            eprintln!(
-                "usage: mirage-client connect <mirage://invite | -> [--socks <addr>] \
-                 [--reality-sni <domain>] [--hysteria2] [--management-bind <addr>]\n\
-                 (or set MIRAGE_INVITE in the environment; `-` reads the invite from stdin)"
-            );
-            std::process::exit(2);
-        }
-    }
-}
-
-/// Parse a `mirage connect <invite> [flags]` invocation into a `ClientConfig`
-/// (+ optional management bind). Exits the process on a missing/invalid invite
-/// or unknown flag.
-fn build_connect_config(argv: &[String]) -> (ClientConfig, Option<String>) {
-    // An invite is a BEARER credential. Anything on the command line is visible
-    // to every other local user via `ps` / `/proc/<pid>/cmdline`, so the invite
-    // is taken (in priority order) from a place that is NOT world-visible:
-    //   1. the `MIRAGE_INVITE` environment variable, or
-    //   2. standard input, when the positional arg is `-` (e.g. piped from a
-    //      password manager: `pass mirage | mirage-client connect -`).
-    // A literal invite on argv still works for convenience, but prints a warning
-    // because it leaks the credential to the local process list.
-    let invite = if let Ok(env_invite) = std::env::var("MIRAGE_INVITE") {
-        if !env_invite.trim().is_empty() {
-            env_invite.trim().to_string()
-        } else {
-            read_invite_from_argv_or_stdin(argv)
-        }
-    } else {
-        read_invite_from_argv_or_stdin(argv)
-    };
-    // Validate the invite decodes before building anything.
-    let clean = invite
-        .trim()
-        .strip_prefix("mirage://")
-        .unwrap_or(invite.trim());
-    if MasterInvite::decode_text(clean).is_err() {
-        eprintln!("mirage-client connect: invalid invite (could not decode)");
-        std::process::exit(2);
-    }
-
-    let mut socks = "127.0.0.1:1080".to_string();
-    let mut reality_sni: Option<String> = None;
-    let mut hysteria2 = false;
-    let mut mgmt: Option<String> = None;
-    let mut i = 3;
-    while i < argv.len() {
-        match argv[i].as_str() {
-            "--socks" => {
-                if let Some(a) = argv.get(i + 1) {
-                    socks = a.clone();
-                }
-                i += 2;
-            }
-            "--reality-sni" => {
-                reality_sni = argv.get(i + 1).cloned();
-                i += 2;
-            }
-            "--hysteria2" => {
-                hysteria2 = true;
-                i += 1;
-            }
-            "--management-bind" => {
-                mgmt = argv.get(i + 1).cloned();
-                i += 2;
-            }
-            other => {
-                eprintln!("mirage-client connect: unknown flag '{other}'. Try --help.");
-                std::process::exit(2);
-            }
-        }
-    }
-
-    let cfg = connect_config_json(&invite, &socks, reality_sni.as_deref(), hysteria2);
-    let config: ClientConfig = serde_json::from_value(cfg)
-        .unwrap_or_else(|e| fatal(format!("connect: build config: {e}")));
-    (config, mgmt)
-}
-
-// -- `mirage-client status` -------------------------------------------------
-
-/// Query a running daemon's management API and print a human-readable status:
-/// sessions, uptime, and per-bridge transport health (the success/failure
-/// counts the adaptive selector learns from).
-/// Connectivity preflight: validate a config file or invite, then live-test
-/// whether each resulting bridge is actually reachable. This is the first thing
-/// to run when "it won't connect" - it separates "bad config" from "config is
-/// fine but the bridge/network is unreachable" and gives actionable hints.
+/// Run the same invite preflight as connect or validate a client config.
+/// Never reconstruct the user's invite command in the output.
 async fn run_doctor(argv: &[String]) {
     println!("mirage-client doctor - connectivity preflight\n");
 
-    let arg = match argv.get(2) {
-        Some(a) if !a.starts_with('-') => a.clone(),
-        _ => {
-            eprintln!("usage: mirage-client doctor <config.json | mirage://invite>");
+    // Signed mode requires a file even if MIRAGE_INVITE is present.
+    let signed = argv[2..].iter().any(|arg| arg == "--signed-config");
+    let file = if signed {
+        let args = ConfigArgs::parse(Role::Client, &argv[2..])
+            .unwrap_or_else(|error| fatal(format!("mirage-client doctor: {error}")));
+        if args.mode != Mode::Run || args.signed_config.is_none() {
+            fatal("usage: mirage-client doctor <config.json> --signed-config PUBLIC SIGNATURE");
+        }
+        Some(read_client_config(&args.path, args.signed_config.as_ref()))
+    } else if let Some(path) = invite_cli::doctor_config_path(&argv[2..]) {
+        if argv.len() != 3 {
+            eprintln!("usage: mirage-client doctor <config.json>");
             std::process::exit(2);
         }
-    };
-
-    // Build a ClientConfig from an invite URL or a JSON config file.
-    let looks_like_invite = {
-        let clean = arg.trim().strip_prefix("mirage://").unwrap_or(arg.trim());
-        arg.trim_start().starts_with("mirage://") || MasterInvite::decode_text(clean).is_ok()
-    };
-    let config: ClientConfig = if looks_like_invite {
-        // Reuse the `connect` invite->config path (reads argv[2] + flags).
-        let (c, _) = build_connect_config(argv);
-        println!("[ok] invite decoded");
-        c
+        Some(read_client_config(path, None))
     } else {
-        match std::fs::read_to_string(&arg)
-            .map_err(|e| format!("read {arg}: {e}"))
-            .and_then(|s| serde_json::from_str::<ClientConfig>(&s).map_err(|e| e.to_string()))
-        {
+        None
+    };
+    let from_file = file.is_some();
+    let config = if let Some(loaded) = file {
+        match loaded {
             Ok(c) => {
                 println!("[ok] config file parsed");
                 c
@@ -9157,6 +9200,10 @@ async fn run_doctor(argv: &[String]) {
                 std::process::exit(1);
             }
         }
+    } else {
+        let (c, _) = build_connect_config(argv);
+        println!("[ok] invite decoded");
+        c
     };
 
     let local_bind = config.local_bind.clone();
@@ -9178,12 +9225,13 @@ async fn run_doctor(argv: &[String]) {
     match TcpListener::bind(&local_bind).await {
         Ok(l) => {
             drop(l);
-            println!("[ok] local SOCKS port {local_bind} is free");
+            println!("[ok] local SOCKS port is free");
         }
         Err(e) => {
             println!(
-                "[warn] local SOCKS port {local_bind} is unavailable ({e})\n        \
-                 stop whatever is listening there, or set a different `local_bind`."
+                "[warn] local SOCKS port is unavailable ({kind:?})\n        \
+                 stop whatever is listening there, or set a different `local_bind`.",
+                kind = e.kind()
             );
         }
     }
@@ -9204,18 +9252,14 @@ async fn run_doctor(argv: &[String]) {
         match tcp_connect_to_entry(e, timeout).await {
             Ok(_) => {
                 let ms = t0.elapsed().as_millis();
-                println!(
-                    "  [{i}] [ok] {} reachable via {mode} ({ms} ms){note}",
-                    e.bridge_addr
-                );
+                println!("  [{i}] [ok] reachable via {mode} ({ms} ms){note}");
                 reachable += 1;
             }
             Err(err) => {
                 println!(
-                    "  [{i}] [FAIL] {} unreachable via {mode}{note}",
-                    e.bridge_addr
+                    "  [{i}] [FAIL] unreachable via {mode}{note} ({})",
+                    diagnostic_error(&err)
                 );
-                println!("        {err}");
             }
         }
     }
@@ -9238,71 +9282,19 @@ async fn run_doctor(argv: &[String]) {
     } else {
         println!("[ok] all {} bridge(s) reachable.", pool.len());
     }
-    println!(
-        "\nReady. Start with `mirage-client {}`, then point your app's SOCKS5 proxy at {}.",
-        if looks_like_invite {
-            format!("connect {arg}")
-        } else {
-            arg.clone()
-        },
-        local_bind
-    );
-}
-
-async fn run_status_query(argv: &[String]) {
-    let mut addr = "127.0.0.1:19443".to_string();
-    let mut i = 2;
-    while i < argv.len() {
-        if argv[i] == "--management-bind" {
-            if let Some(a) = argv.get(i + 1) {
-                addr = a.clone();
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
+    if signed {
+        println!(
+            "\nStart with `mirage-client --config <config.json> --signed-config PUBLIC SIGNATURE`."
+        );
+    } else if from_file {
+        println!("\nStart with `mirage-client --config <config.json>`.");
+    } else {
+        println!(
+            "\nUse `mirage-client connect -` with the same options and pipe the invite to stdin, \
+             or omit `-` if MIRAGE_INVITE is set."
+        );
     }
-    let status = match mgmt_get_json(&addr, "/api/status").await {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "mirage-client status: cannot reach management API at {addr}: {e}\n\
-                 (run the daemon with `--management-bind {addr}` to enable it)"
-            );
-            std::process::exit(1);
-        }
-    };
-    let bridges = mgmt_get_json(&addr, "/api/bridges")
-        .await
-        .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
-    print!("{}", format_status(&status, &bridges));
-}
-
-/// Minimal HTTP GET of a localhost management endpoint -> parsed JSON body.
-/// Hand-rolled (no HTTP-client dependency); the API is tiny and loopback-only.
-async fn mgmt_get_json(addr: &str, path: &str) -> Result<serde_json::Value, String> {
-    let mut sock = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr))
-        .await
-        .map_err(|_| "connect timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-    // The API enforces a loopback Host (DNS-rebind defense); send the host part.
-    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or("127.0.0.1");
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-    sock.write_all(req.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut resp = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), sock.read_to_end(&mut resp))
-        .await
-        .map_err(|_| "read timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&resp);
-    let status_line = text.lines().next().unwrap_or("");
-    if !status_line.contains(" 200") {
-        return Err(format!("management API returned: {status_line}"));
-    }
-    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-    serde_json::from_str(body).map_err(|e| format!("parse JSON: {e}"))
+    println!("Point your app's SOCKS5 proxy at the configured local_bind address.");
 }
 
 /// Render the `/api/status` + `/api/bridges` JSON as a human-readable block.
@@ -9314,7 +9306,10 @@ fn format_status(status: &serde_json::Value, bridges: &serde_json::Value) -> Str
     let uptime = status["uptime_secs"].as_u64().unwrap_or(0);
     let active = status["active_sessions"].as_u64().unwrap_or(0);
     let total = status["total_sessions"].as_u64().unwrap_or(0);
-    let local = status["local_bind"].as_str().unwrap_or("?");
+    let local = status["local_bind"]
+        .as_str()
+        .map(cli::listener_scope)
+        .unwrap_or("?");
     let up = status["total_bytes_up"].as_u64().unwrap_or(0);
     let down = status["total_bytes_down"].as_u64().unwrap_or(0);
     let _ = writeln!(out, "Mirage client {version}");
@@ -9368,7 +9363,6 @@ fn format_status(status: &serde_json::Value, bridges: &serde_json::Value) -> Str
             let _ = writeln!(out, "  bridges (per-network transport health, learned):");
             for b in arr {
                 let idx = b["idx"].as_u64().unwrap_or(0);
-                let baddr = b["addr"].as_str().unwrap_or("?");
                 let transport = b["transport"].as_str().unwrap_or("?");
                 let healthy = b["healthy"].as_bool().unwrap_or(false);
                 let lat = b["latency_ms"]
@@ -9386,7 +9380,7 @@ fn format_status(status: &serde_json::Value, bridges: &serde_json::Value) -> Str
                 };
                 let _ = writeln!(
                     out,
-                    "    [{idx}] {baddr:<22} {transport:<10} {:<4} {lat:>6}   ok {ok} / fail {fail}{muxinfo}",
+                    "    [{idx}] {transport:<10} {:<4} {lat:>6}   ok {ok} / fail {fail}{muxinfo}",
                     if healthy { "up" } else { "down" }
                 );
             }
@@ -10056,11 +10050,10 @@ mod success_recording_tests {
         // CountingStream wraps the APP side of a tunnel copy. In a real copy the
         // engine READS from the app (upload) and WRITES to the app (download), so:
         // reads -> UP, writes -> DOWN, counted as the bytes move (not at close).
-        let up0 = TOTAL_BYTES_UP.load(Ordering::Relaxed);
-        let down0 = TOTAL_BYTES_DOWN.load(Ordering::Relaxed);
+        let counters = CopyCounters::default();
 
         let (app, mut peer) = tokio::io::duplex(4096);
-        let mut counted = CountingStream::new(app);
+        let mut counted = CountingStream::new(app, Some(&counters));
 
         // Download: 250 bytes written toward the app -> DOWN += 250.
         counted.write_all(&[7u8; 250]).await.unwrap();
@@ -10074,15 +10067,148 @@ mod success_recording_tests {
         counted.read_exact(&mut u).await.unwrap();
 
         assert_eq!(
-            TOTAL_BYTES_UP.load(Ordering::Relaxed) - up0,
+            counters.up.load(Ordering::Relaxed),
             100,
             "reads from the app side count as upload"
         );
         assert_eq!(
-            TOTAL_BYTES_DOWN.load(Ordering::Relaxed) - down0,
+            counters.down.load(Ordering::Relaxed),
             250,
             "writes to the app side count as download"
         );
+
+        // A short vectored write must count only the accepted prefix.
+        // Retrying a blocked write and then dropping it adds no bytes.
+        let (app, mut peer) = tokio::io::duplex(3);
+        let mut counted = CountingStream::new(app, Some(&counters));
+        let slices = [std::io::IoSlice::new(b"ab"), std::io::IoSlice::new(b"cdef")];
+        let accepted = counted.write_vectored(&slices).await.unwrap();
+        assert_eq!(accepted, 3);
+        tokio::select! {
+            biased;
+            result = counted.write(b"retry") => panic!("expected backpressure, got {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(counters.down.load(Ordering::Relaxed), 253);
+        assert_eq!(counted.bytes_written, 3);
+        let mut received = [0; 3];
+        peer.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"abc");
+        drop(peer);
+        assert!(counted.write(b"closed").await.is_err());
+        assert_eq!(counted.read(&mut received).await.unwrap(), 0);
+        assert_eq!(counters.down.load(Ordering::Relaxed), 253);
+        assert_eq!(counters.up.load(Ordering::Relaxed), 100);
+        assert_eq!(counted.bytes_written, 3);
+        assert_eq!(counted.bytes_read, 0);
+    }
+
+    impl CopyCounters {
+        fn discards(&self) -> (u64, u64) {
+            (
+                self.discarded_up.load(Ordering::Relaxed),
+                self.discarded_down.load(Ordering::Relaxed),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn copy_cancel_counts_only_the_unwritten_suffix_in_each_direction() {
+        for idle in [None, Some(Duration::from_secs(60))] {
+            let counters = CopyCounters::default();
+            let (mut app, mut local) = tokio::io::duplex(8);
+            let (mut session, mut remote) = tokio::io::duplex(8);
+            // Pre-fill the destinations outside the copy so both writes
+            // make partial progress and then block on the same poll.
+            app.write_all(b"aaaaa").await.unwrap();
+            session.write_all(b"bbbbbb").await.unwrap();
+            local.write_all(b"upload").await.unwrap();
+            remote.write_all(b"reply").await.unwrap();
+            {
+                let copy = counters.copy(app, session, idle);
+                tokio::pin!(copy);
+                for _ in 0..3 {
+                    tokio::select! {
+                        biased;
+                        result = &mut copy => panic!("expected a blocked copy, got {result:?}"),
+                        () = std::future::ready(()) => {}
+                    }
+                    assert_eq!(counters.discards(), (0, 0));
+                }
+                assert_eq!(counters.up.load(Ordering::Relaxed), 6);
+                assert_eq!(counters.down.load(Ordering::Relaxed), 3);
+            }
+            assert_eq!(counters.discards(), (4, 2));
+            let mut buf = [0; 8];
+            local.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"aaaaarep");
+            remote.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"bbbbbbup");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn copy_idle_expiry_counts_unwritten_download_even_on_success() {
+        let counters = CopyCounters::default();
+        let (app, mut local) = tokio::io::duplex(2);
+        let (session, mut remote) = tokio::io::duplex(8);
+        remote.write_all(b"reply").await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            counters.copy(app, session, Some(Duration::from_secs(1))),
+        )
+        .await
+        .expect("idle watchdog")
+        .unwrap();
+        let mut buf = [0; 2];
+        local.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"re");
+        assert_eq!(counters.down.load(Ordering::Relaxed), 2);
+        assert_eq!(counters.discards(), (0, 3));
+    }
+
+    #[tokio::test]
+    async fn copy_write_error_only_discards_bytes_still_in_the_copier() {
+        let counters = CopyCounters::default();
+        let (app, mut local) = tokio::io::duplex(8);
+        let (session, remote) = tokio::io::duplex(2);
+        local.write_all(b"upload").await.unwrap();
+        let copy = counters.copy(app, session, None);
+        tokio::pin!(copy);
+        tokio::select! {
+            biased;
+            result = &mut copy => panic!("expected a blocked copy, got {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        drop(remote);
+        tokio::time::timeout(Duration::from_secs(2), copy)
+            .await
+            .expect("write should fail")
+            .unwrap_err();
+        assert_eq!(counters.up.load(Ordering::Relaxed), 6);
+        assert_eq!(counters.discards(), (4, 0));
+    }
+
+    #[tokio::test]
+    async fn copy_clean_eof_preserves_live_totals_without_discards() {
+        for idle in [None, Some(Duration::from_secs(60))] {
+            let counters = CopyCounters::default();
+            let (app, mut local) = tokio::io::duplex(8);
+            let (session, mut remote) = tokio::io::duplex(8);
+            local.write_all(b"upload").await.unwrap();
+            local.shutdown().await.unwrap();
+            remote.write_all(b"reply").await.unwrap();
+            remote.shutdown().await.unwrap();
+            let copied =
+                tokio::time::timeout(Duration::from_secs(2), counters.copy(app, session, idle))
+                    .await
+                    .expect("copy should reach EOF")
+                    .unwrap();
+            assert_eq!(copied, (6, 5));
+            assert_eq!(counters.up.load(Ordering::Relaxed), 6);
+            assert_eq!(counters.down.load(Ordering::Relaxed), 5);
+            assert_eq!(counters.discards(), (0, 0));
+        }
     }
 
     #[test]
@@ -10298,12 +10424,13 @@ mod success_recording_tests {
         assert!(cfg.reality_enabled);
         assert_eq!(cfg.reality_sni.as_deref(), Some("cdn.example.com"));
         assert_eq!(cfg.hysteria2_enabled, Some(true));
-        // Minimal form (invite + socks only) also deserializes -> Raw default.
+        // Deserializing a bare invite never opts the client into raw TCP.
         let minimal = connect_config_json("mirage://x", "127.0.0.1:1080", None, false);
         let cfg2: ClientConfig =
             serde_json::from_value(minimal).expect("minimal connect config must deserialize");
         assert!(!cfg2.reality_enabled);
         assert_eq!(cfg2.hysteria2_enabled, None);
+        assert!(!cfg2.allow_insecure_raw);
     }
 
     #[test]
@@ -10349,6 +10476,33 @@ mod success_recording_tests {
     }
 
     #[test]
+    fn invalid_credentials_only_identify_the_field() {
+        assert_eq!(
+            decode_key32("12!3", "example_key").unwrap_err(),
+            "example_key: invalid hex"
+        );
+        assert_eq!(
+            decode_token("12!3").err().as_deref(),
+            Some("token: invalid hex")
+        );
+    }
+
+    #[test]
+    fn diagnostics_never_interpolate_transport_error_text() {
+        for (reason, expected) in [
+            ("timeout connecting to 192.0.2.1:443", "timeout"),
+            (
+                "invalid wss://user:password@relay.invalid/?q=secret",
+                "invalid input",
+            ),
+            ("failure at /home/alex/profile.json", "other"),
+            ("handshake failed with 2001:db8::1", "handshake"),
+        ] {
+            assert_eq!(diagnostic_error(&reason), expected);
+        }
+    }
+
+    #[test]
     fn format_status_renders_and_tolerates_missing_fields() {
         let status = serde_json::json!({
             "version": "0.1.0", "uptime_secs": 3725,
@@ -10363,6 +10517,8 @@ mod success_recording_tests {
         ]);
         let out = format_status(&status, &bridges);
         assert!(out.contains("Mirage client 0.1.0"));
+        assert!(out.contains("loopback"));
+        assert!(!out.contains("1.2.3.4") && !out.contains("127.0.0.1"));
         assert!(out.contains("1h02m"), "uptime rendered");
         assert!(
             out.contains("1.5 KiB") && out.contains("5.0 MiB"),
@@ -10521,6 +10677,128 @@ mod embeddable_api_tests {
         .expect("tun config parses");
         assert!(tun.tun_enabled());
         assert_eq!(tun.tun_mtu(), 1400);
+    }
+
+    #[test]
+    fn preflight_protects_vless_on_each_http_carrier() {
+        for carrier in [
+            serde_json::json!({"ws_enabled": true}),
+            serde_json::json!({"meek_front_domain": "example.invalid"}),
+            serde_json::json!({"doh_front_domain": "example.invalid"}),
+        ] {
+            let mut cfg = vless_fixture(carrier);
+            let err = build_pool(serde_json::from_value(cfg.clone()).unwrap(), false)
+                .err()
+                .unwrap();
+            assert!(err.contains("vless_uuid_hex") && err.contains("carrier_tls"));
+            assert!(!err.contains("abab"));
+
+            cfg["carrier_tls"] = true.into();
+            let pool = build_pool(serde_json::from_value(cfg).unwrap(), false).unwrap();
+            let entry = pool.entries.first().unwrap();
+            assert!(entry.carrier_tls);
+            assert_eq!(entry.vless_uuid, Some([0xab; 16]));
+        }
+    }
+
+    fn vless_fixture(mut carrier: serde_json::Value) -> serde_json::Value {
+        carrier["local_bind"] = "127.0.0.1:1080".into();
+        carrier["bridge_addr"] = "192.0.2.1:443".into();
+        carrier["bridge_x25519_pk_hex"] = "11".repeat(32).into();
+        carrier["client_x25519_sk_hex"] = "22".repeat(32).into();
+        carrier["token_hex"] = "33".repeat(TOKEN_LEN).into();
+        carrier["vless_uuid_hex"] = "ab".repeat(16).into();
+        carrier
+    }
+
+    #[test]
+    fn carrier_tls_does_not_protect_vless_on_raw_tcp_or_dns() {
+        for carrier in [
+            serde_json::json!({"allow_insecure_raw": true}),
+            serde_json::json!({
+                "dnstt_enabled": true,
+                "dnstt_domain": "example.invalid",
+                "dnstt_resolver": "192.0.2.2:53"
+            }),
+        ] {
+            let mut cfg = vless_fixture(carrier);
+            for tls in [false, true] {
+                cfg["carrier_tls"] = tls.into();
+                let err = build_pool(serde_json::from_value(cfg.clone()).unwrap(), false)
+                    .err()
+                    .unwrap();
+                assert!(err.contains("vless_uuid_hex"));
+                assert!(!err.contains("abab"));
+            }
+            // Keep explicit non-VLESS configurations working.
+            cfg["carrier_tls"] = false.into();
+            cfg["vless_uuid_hex"] = serde_json::Value::Null;
+            assert!(build_pool(serde_json::from_value(cfg).unwrap(), false).is_ok());
+        }
+    }
+
+    #[test]
+    fn vless_accepts_an_encrypted_carrier_without_the_http_tls_flag() {
+        let cfg = vless_fixture(serde_json::json!({"hysteria2_enabled": true}));
+        let pool = build_pool(serde_json::from_value(cfg).unwrap(), false).unwrap();
+        let entry = pool.entries.first().unwrap();
+        assert!(!entry.carrier_tls);
+        assert_eq!(entry.vless_uuid, Some([0xab; 16]));
+    }
+
+    #[test]
+    fn offline_pool_needs_no_runtime_and_leaves_state_untouched() {
+        // Even with persistence and discovery configured, spawning a task
+        // here would panic because this is a plain synchronous test.
+        let dir = std::env::temp_dir().join(format!("mirage-offline-{}", std::process::id()));
+        assert!(!dir.exists());
+        let cfg: ClientConfig = serde_json::from_value(serde_json::json!({
+            "local_bind": "127.0.0.1:1080",
+            "hysteria2_enabled": true,
+            "bridge_addr": "192.0.2.1:443",
+            "bridge_x25519_pk_hex": "11".repeat(32),
+            "client_x25519_sk_hex": "22".repeat(32),
+            "token_hex": "33".repeat(TOKEN_LEN),
+            "success_state_path": dir.join("state.json"),
+            "dht_enabled": true,
+        }))
+        .unwrap();
+        let pool = build_pool(cfg, false).unwrap();
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.network, NetworkFingerprint::unknown());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn preflight_names_a_bad_invite_without_quoting_it() {
+        let secret = "mirage://invalid-secret";
+        let cfg = connect_config_json(secret, "127.0.0.1:1080", None, true);
+        let error = build_pool(serde_json::from_value(cfg).unwrap(), false)
+            .err()
+            .unwrap();
+        assert!(error.contains("invite entry 1"));
+        assert!(!error.contains("invalid-secret"));
+    }
+
+    #[test]
+    fn invalid_bind_and_out_of_range_rate_are_diagnostic_errors() {
+        let bad = Config::from_json(r#"{"local_bind":"broken"}"#).unwrap();
+        assert!(build_pool(bad.0, false)
+            .err()
+            .unwrap()
+            .contains("local_bind"));
+
+        let bad = Config::from_json(
+            r#"{
+            "local_bind":"[::1]:1080", "hysteria2_enabled":true,
+            "hysteria2_send_rate_mbps":18446744073709551615
+        }"#,
+        )
+        .unwrap();
+        assert!(collect_transports(&bad.0)
+            .err()
+            .unwrap()
+            .contains("hysteria2_send_rate_mbps"));
     }
 
     #[test]

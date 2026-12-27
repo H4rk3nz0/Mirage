@@ -120,7 +120,7 @@ impl crate::Adversary for CohortRestartDosFileBacked {
     }
 }
 
-/// Boxed [`Adversary`] wrapper.
+/// Boxed [`Adversary`](crate::Adversary) wrapper.
 pub struct CohortRestartDosBaseline;
 
 #[async_trait::async_trait]

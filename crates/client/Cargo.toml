@@ -18,6 +18,9 @@ path = "src/bin/mirage-cohort-refresh.rs"
 name = "mirage-pt-client"
 path = "src/bin/mirage-pt-client.rs"
 
+[features]
+experimental-pq = ["mirage-crypto/experimental-pq"]
+
 [dependencies]
 mirage-circuit = { workspace = true }
 mirage-common = { workspace = true }

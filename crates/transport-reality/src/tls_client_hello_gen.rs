@@ -2,7 +2,7 @@
 //!
 //! Emits the exact wire bytes a Mirage client places on the TCP
 //! stream when the Reality carrier is active. The produced bytes
-//! decode cleanly via [`parse_client_hello_record`]
+//! decode cleanly via [`parse_client_hello_record`](crate::parse_client_hello_record)
 //! (the bridge-side parser we already fuzz-tested) so there's no
 //! risk of generator/parser drift.
 //!

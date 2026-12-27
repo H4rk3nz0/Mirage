@@ -29,10 +29,14 @@
 use mirage_common::process_hardening::harden_process;
 use mirage_crypto::ed25519_dalek::{Signer, SigningKey};
 use mirage_crypto::x25519_dalek::{PublicKey, StaticSecret};
-use mirage_discovery::invite::{MasterInvite, MAX_BOOTSTRAP_TOKENS};
+use mirage_discovery::invite::{MasterInvite, MAX_BOOTSTRAP_TOKENS, MAX_ECH_CONFIG_BYTES};
 use mirage_discovery::token::sign_token_jittered;
 use mirage_discovery::wire::{transport_caps, Announcement, Endpoint, SIG_LEN};
 use serde_json::json;
+
+#[path = "shared/outputs.rs"]
+mod outputs;
+use outputs::{write_outputs, Output};
 
 fn rand_seed() -> [u8; 32] {
     let mut s = [0u8; 32];
@@ -47,6 +51,8 @@ struct Args {
     proteus: bool,
     reveal_operator_sk: bool,
     bridge_endpoint: String,
+    bridge_bind: Option<String>,
+    force: bool,
     tokens: usize,
     invite_ttl_hours: u64,
     token_ttl_hours: u64,
@@ -73,13 +79,13 @@ struct Args {
     forward_secret_rendezvous: bool,
     /// Base64 ECHConfigList for the carrier front (CDN's DNS HTTPS value). Embedded in
     /// the invite so clients use ECH on the carrier_tls handshake (encrypts the inner SNI).
-    ech_config: Option<String>,
+    ech_config: Option<Vec<u8>>,
     /// CDN front domain for Meek HTTP long-polling.  When set, the
     /// generated invite's `transport_caps` will include the MEEK bit
     /// and `--write-client-config` will include `meek_front_domain`.
     meek_front_domain: Option<String>,
     /// CDN front domain for DoH-tunnel transport (`POST /dns-query`).
-    /// When set, the MEEK bit is also set (DoH reuses the Meek path)
+    /// When set, the DOH_TUNNEL bit is also set
     /// and `--write-client-config` will include `doh_front_domain`.
     doh_front_domain: Option<String>,
     /// If set, write the bridge config JSON to this path instead of
@@ -96,11 +102,24 @@ struct Args {
     port_range: Option<u16>,
 }
 
+fn output_path(argv: &[String], i: usize, previous: Option<&str>) -> String {
+    let flag = &argv[i];
+    if previous.is_some() {
+        fatal(&format!("{flag} may only be specified once"));
+    }
+    argv.get(i + 1)
+        .filter(|path| !path.trim().is_empty() && !path.starts_with('-'))
+        .cloned()
+        .unwrap_or_else(|| fatal(&format!("{flag} needs a path")))
+}
+
 fn parse_args() -> Args {
     let mut args = Args {
         proteus: false,
         reveal_operator_sk: false,
         bridge_endpoint: "127.0.0.1:8443".to_string(),
+        bridge_bind: None,
+        force: false,
         tokens: 8,
         invite_ttl_hours: 168,
         token_ttl_hours: 24,
@@ -123,6 +142,16 @@ fn parse_args() -> Args {
     while i < argv.len() {
         match argv[i].as_str() {
             "--reveal-operator-sk" => args.reveal_operator_sk = true,
+            "--force" => args.force = true,
+            "--bridge-bind" => {
+                i += 1;
+                args.bridge_bind = Some(
+                    argv.get(i)
+                        .filter(|value| mirage_common::cli::valid_bind(value))
+                        .cloned()
+                        .unwrap_or_else(|| fatal("--bridge-bind needs a local host:port")),
+                );
+            }
             "--bridge-endpoint" => {
                 i += 1;
                 args.bridge_endpoint = argv
@@ -162,12 +191,20 @@ fn parse_args() -> Args {
             "--ss2022" => args.ss2022 = true,
             "--forward-secret-rendezvous" => args.forward_secret_rendezvous = true,
             "--ech-config" => {
+                use base64::Engine as _;
                 i += 1;
-                args.ech_config = Some(
-                    argv.get(i)
-                        .cloned()
-                        .unwrap_or_else(|| fatal("--ech-config needs a base64 ECHConfigList")),
-                );
+                let value = argv
+                    .get(i)
+                    .unwrap_or_else(|| fatal("--ech-config needs a base64 ECHConfigList"));
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(value.trim())
+                    .unwrap_or_else(|_| fatal("--ech-config: invalid base64"));
+                if !(1..=MAX_ECH_CONFIG_BYTES).contains(&bytes.len()) {
+                    fatal(&format!(
+                        "--ech-config must decode to 1..={MAX_ECH_CONFIG_BYTES} bytes"
+                    ));
+                }
+                args.ech_config = Some(bytes);
             }
             "--ws" => args.ws = true,
             "--proteus" => args.proteus = true,
@@ -188,20 +225,14 @@ fn parse_args() -> Args {
                 );
             }
             "--write-bridge-config" => {
+                args.write_bridge_config =
+                    Some(output_path(&argv, i, args.write_bridge_config.as_deref()));
                 i += 1;
-                args.write_bridge_config = Some(
-                    argv.get(i)
-                        .cloned()
-                        .unwrap_or_else(|| fatal("--write-bridge-config needs a path")),
-                );
             }
             "--write-client-config" => {
+                args.write_client_config =
+                    Some(output_path(&argv, i, args.write_client_config.as_deref()));
                 i += 1;
-                args.write_client_config = Some(
-                    argv.get(i)
-                        .cloned()
-                        .unwrap_or_else(|| fatal("--write-client-config needs a path")),
-                );
             }
             "--port-base" => {
                 i += 1;
@@ -232,6 +263,8 @@ fn parse_args() -> Args {
                      Options:\n\
                        --reveal-operator-sk               Include operator private key in output.\n\
                        --bridge-endpoint <host:port>      Bake this address into the invite (default: 127.0.0.1:8443).\n\
+                       --bridge-bind <host:port>          Local bridge listener (defaults to --bridge-endpoint).\n\
+                       --ech-config <base64>              Include a base64 ECHConfigList in the invite.\n\
                        --tokens <N>                       Bootstrap tokens to mint (default: 8, max 16).\n\
                        --invite-ttl-hours <N>             Invite validity window in hours (default: 168).\n\
                        --token-ttl-hours <N>              Per-token expiry in hours (default: 24).\n\
@@ -242,9 +275,11 @@ fn parse_args() -> Args {
                        --hysteria2                        Enable Hysteria2 (QUIC/BRUTAL) transport (UDP on same port as TCP).\n\
                        --forward-secret-rendezvous        Forward-secret discovery (invite ext 0x07); publisher discards salt. Opt-in: upgrade publisher+clients together.\n\
                        --meek <front_domain>              Enable Meek HTTP long-poll carrier (e.g. meek.cdn.example.com).\n\
-                       --doh <front_domain>               Enable DoH-tunnel carrier (e.g. dns.google).\n\
+                       --doh <front_domain>               Enable DoH-tunnel carrier with the supplied domain.\n\
+                       --proteus                         Mark Proteus as required in the invite and generated configs.\n\
                        --write-bridge-config <path>       Write bridge config JSON to file.\n\
                        --write-client-config <path>       Write client config JSON to file.\n\
+                       --force                            Replace existing config files. Replacing the bridge invalidates old invites.\n\
                        --port-base <N>                    Enable port hopping: base port (must be >= 1024).\n\
                        --port-range <N>                   Port hopping range (must be > 0; use with --port-base).\n\
                        --version, -V                      Print version and exit.\n\
@@ -259,6 +294,34 @@ fn parse_args() -> Args {
     }
     if args.tokens == 0 || args.tokens > MAX_BOOTSTRAP_TOKENS {
         fatal(&format!("--tokens must be 1..={MAX_BOOTSTRAP_TOKENS}",));
+    }
+    for (flag, host) in [
+        ("--meek", &args.meek_front_domain),
+        ("--doh", &args.doh_front_domain),
+    ] {
+        if host
+            .as_deref()
+            .is_some_and(|host| !mirage_common::cli::valid_hostname(host))
+        {
+            fatal(&format!(
+                "{flag} needs a DNS hostname without a scheme, port or path"
+            ));
+        }
+    }
+    // Leave room for converting hours to seconds, the epoch and token jitter.
+    for (field, hours) in [
+        ("--token-ttl-hours", args.token_ttl_hours),
+        ("--invite-ttl-hours", args.invite_ttl_hours),
+    ] {
+        if !(1..=u64::MAX / 7200).contains(&hours) {
+            fatal(&format!("{field} must be a positive lifetime within range"));
+        }
+    }
+    if args.write_client_config.is_some()
+        && args.vless
+        && (args.ws || args.meek_front_domain.is_some() || args.doh_front_domain.is_some())
+    {
+        fatal("--write-client-config cannot include --vless with cleartext HTTP carriers. The client requires carrier_tls for this combination.");
     }
     match (args.port_base, args.port_range) {
         (Some(_), None) | (None, Some(_)) => {
@@ -280,41 +343,6 @@ fn parse_args() -> Args {
     args
 }
 
-fn parse_endpoint(s: &str) -> Endpoint {
-    // Accept: "host:port" where host is either an IPv4 dotted-quad,
-    // an [IPv6] in brackets, or a domain name.
-    let (host, port) = match s.rfind(':') {
-        Some(idx) => (&s[..idx], &s[idx + 1..]),
-        None => fatal("--bridge-endpoint must be host:port"),
-    };
-    let port: u16 = port
-        .parse()
-        .unwrap_or_else(|_| fatal("invalid port in --bridge-endpoint"));
-
-    // IPv6 literal: [::1]
-    if host.starts_with('[') && host.ends_with(']') {
-        let inner = &host[1..host.len() - 1];
-        let ip: std::net::Ipv6Addr = inner
-            .parse()
-            .unwrap_or_else(|_| fatal("invalid IPv6 in --bridge-endpoint"));
-        return Endpoint::Ipv6 {
-            addr: ip.octets(),
-            port,
-        };
-    }
-    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        return Endpoint::Ipv4 {
-            addr: ip.octets(),
-            port,
-        };
-    }
-    // Domain.
-    Endpoint::Domain {
-        domain: host.to_string(),
-        port,
-    }
-}
-
 fn main() {
     if let Err(e) = harden_process() {
         eprintln!("fatal: harden_process: {e}");
@@ -322,7 +350,33 @@ fn main() {
     }
 
     let args = parse_args();
-    let endpoint = parse_endpoint(&args.bridge_endpoint);
+    let endpoint = Endpoint::parse_destination(&args.bridge_endpoint).unwrap_or_else(|_| {
+        fatal("--bridge-endpoint requires a destination host and nonzero port")
+    });
+    let bind = args.bridge_bind.as_deref().unwrap_or(&args.bridge_endpoint);
+    if args.write_bridge_config.is_some()
+        && args.hysteria2
+        && bind.parse::<std::net::SocketAddr>().is_err()
+    {
+        fatal("--hysteria2 requires a numeric bridge listener. Supply --bridge-bind <IP:port> separately from --bridge-endpoint.");
+    }
+    // Several offline tooling workflows fill in transport details after generation.
+    // Keep supporting those templates without claiming the client can run as-is.
+    if args.write_client_config.is_some()
+        && !args.hysteria2
+        && !args.ws
+        && args.meek_front_domain.is_none()
+        && args.doh_front_domain.is_none()
+    {
+        if args.ss2022 {
+            eprintln!("Warning: the client refuses SS-2022 as its only carrier by default. Check your client config before use.");
+        } else {
+            eprintln!("Warning: client template has no carrier configured. Configure a matching carrier on both peers before running the client.");
+        }
+    }
+    if args.proteus && (args.write_bridge_config.is_some() || args.write_client_config.is_some()) {
+        eprintln!("Warning: --proteus enables direct HTTPS requests to external sites at runtime. Set proteus_profile to a local trace library before startup to disable automatic downloads.");
+    }
 
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -396,6 +450,9 @@ fn main() {
 
     // Build transport_caps for the announcement.
     let mut t_caps = transport_caps::REALITY_V2;
+    if args.hysteria2 {
+        t_caps |= transport_caps::HYSTERIA2;
+    }
     if args.ss2022 {
         t_caps |= transport_caps::SHADOWSOCKS_2022;
     }
@@ -508,14 +565,8 @@ fn main() {
     // the bridge re-derives the SAME value at runtime with no extra config.
     .with_probe_root(mirage_transport_reality::derive_probe_root(&bridge_x_sk))
     .with_fs_bootstrap_tokens(fs_tokens);
-    let invite = match &args.ech_config {
-        Some(b64) => {
-            use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(b64.trim())
-                .unwrap_or_else(|e| fatal(&format!("--ech-config: invalid base64: {e}")));
-            invite.with_ech_config(bytes)
-        }
+    let invite = match args.ech_config {
+        Some(bytes) => invite.with_ech_config(bytes),
         None => invite,
     };
     let invite = if args.forward_secret_rendezvous {
@@ -566,7 +617,7 @@ fn main() {
             "token_ttl_seconds": args.token_ttl_hours * 3600,
         },
         "sample_bridge_config": {
-            "bind": args.bridge_endpoint,
+            "bind": bind,
             "bridge_x25519_sk_hex": hex_of(&bridge_x_sk),
             "bridge_ed25519_pk_hex": hex_of(&bridge_ed_pk),
             "bridge_ed25519_sk_hex": hex_of(&bridge_id_sk.to_bytes()),
@@ -582,7 +633,7 @@ fn main() {
         },
         "sample_bridge_config_reality": {
             "_comment": "Reality transport v0.1c: full TLS 1.3 handshake mimicry. In ephemeral mode (default) the bridge mints a fresh cert per session. For cover-cert mimicry or pinned CA certs, set reality_tls_mode=pinned and point reality_tls_cert_der_path at a DER file.",
-            "bind": args.bridge_endpoint,
+            "bind": bind,
             "bridge_x25519_sk_hex": hex_of(&bridge_x_sk),
             "bridge_ed25519_pk_hex": hex_of(&bridge_ed_pk),
             "bridge_ed25519_sk_hex": hex_of(&bridge_id_sk.to_bytes()),
@@ -603,7 +654,7 @@ fn main() {
         },
         "sample_bridge_config_reality_pinned": {
             "_comment": "Pinned-TLS reality: bridge serves reality_tls_cert_der_path verbatim and signs CertVerify with reality_tls_signing_sk_hex. The invite carries the matching pubkey (tls_cert_verify_pk) so Mirage clients verify against this key, not the cert's SPKI. Use with `mirage-cover-fetch REPLACE-WITH-REAL-CDN-HOST.invalid:443 > cover.der` for cover-cert mimicry, or with a real CA-signed cert+key pair for chain-valid TLS.",
-            "bind": args.bridge_endpoint,
+            "bind": bind,
             "bridge_x25519_sk_hex": hex_of(&bridge_x_sk),
             "bridge_ed25519_pk_hex": hex_of(&bridge_ed_pk),
             "bridge_ed25519_sk_hex": hex_of(&bridge_id_sk.to_bytes()),
@@ -686,7 +737,7 @@ fn main() {
         let uuid_hex_nodash: String = uuid_str.chars().filter(|&c| c != '-').collect();
         out_map.insert("vless".to_string(), serde_json::json!({
             "bridge_config": { "vless_uuid_hex": uuid_str },
-            "client_config_note": "VLESS UUID auth is bridge-side only; clients use standard VLESS headers.",
+            "client_config_note": "The client and bridge need the same private UUID. The client refuses to send it without an encrypted outer transport.",
             "_comment": "VLESS framing layer UUID. Format: 32-char hex (no dashes) for bridge config.",
             "_uuid_nodash": uuid_hex_nodash,
         }));
@@ -742,10 +793,10 @@ fn main() {
         }
     }
 
-    // --write-bridge-config: write a ready-to-use bridge config JSON.
+    let mut outputs = Vec::new();
     if let Some(ref path) = args.write_bridge_config {
         let mut bridge_cfg = serde_json::json!({
-            "bind": args.bridge_endpoint,
+            "bind": bind,
             "bridge_x25519_sk_hex": hex_of(&bridge_x_sk),
             "bridge_ed25519_pk_hex": hex_of(&bridge_ed_pk),
             "bridge_ed25519_sk_hex": hex_of(&bridge_id_sk.to_bytes()),
@@ -759,6 +810,9 @@ fn main() {
             "allow_loopback_targets": false,
         });
         let m = bridge_cfg.as_object_mut().unwrap();
+        if args.proteus {
+            m.insert("proteus".to_string(), serde_json::json!(true));
+        }
         if let Some(ref psk) = ss2022_psk_hex {
             m.insert("ss2022_psk_hex".to_string(), serde_json::json!(psk));
         }
@@ -779,20 +833,18 @@ fn main() {
                 serde_json::json!(hex_of(&shared_salt)),
             );
         }
-        // Bridge config embeds long-term PRIVATE KEYS - write it 0600 atomically
-        // (never world-readable, no symlink redirect). See mirage_common::secure_file.
-        mirage_common::secure_file::write_secret_json(path, &bridge_cfg)
-            .unwrap_or_else(|e| fatal(&format!("--write-bridge-config: {e}")));
-        eprintln!("wrote bridge config (0600) -> {path}");
+        outputs.push(Output::json(path, &bridge_cfg));
     }
 
-    // --write-client-config: write a ready-to-use client config JSON.
     if let Some(ref path) = args.write_client_config {
         let mut client_cfg = serde_json::json!({
             "local_bind": "127.0.0.1:1080",
             "invite": invite_url,
             "handshake_timeout_secs": 10,
         });
+        if args.proteus {
+            client_cfg["proteus"] = serde_json::json!(true);
+        }
         if let Some(ref uuid_str) = vless_uuid {
             // Include the VLESS UUID in the client config when --vless is used.
             let uuid_nodash: String = uuid_str.chars().filter(|&c| c != '-').collect();
@@ -820,11 +872,21 @@ fn main() {
             client_cfg["hysteria2_enabled"] = serde_json::json!(true);
             client_cfg["hysteria2_send_rate_mbps"] = serde_json::json!(50);
         }
-        // Client config embeds a BEARER INVITE (bootstrap tokens + secrets) -
-        // write it 0600 atomically, same rationale as the bridge config.
-        mirage_common::secure_file::write_secret_json(path, &client_cfg)
-            .unwrap_or_else(|e| fatal(&format!("--write-client-config: {e}")));
-        eprintln!("wrote client config (0600) -> {path}");
+        outputs.push(Output::json(path, &client_cfg));
+    }
+
+    write_outputs(&outputs, |path| {
+        if !args.force {
+            eprintln!(
+                "{} already exists. Use --force only to intentionally replace existing configs.",
+                path.display()
+            );
+        }
+        args.force
+    })
+    .unwrap_or_else(|e| fatal(&e));
+    for output in outputs {
+        eprintln!("wrote config -> {}", output.path.display());
     }
 
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -854,7 +916,9 @@ fn mint_cohort_bridge(
     issued_at: u64,
     expires_at: u64,
 ) -> CohortBridge {
-    let endpoint = parse_endpoint(endpoint_s);
+    let endpoint = Endpoint::parse_destination(endpoint_s).unwrap_or_else(|_| {
+        fatal("--cohort-endpoint requires a destination host and nonzero port")
+    });
     let id_sk = SigningKey::from_bytes(&rand_seed());
     let ed_pk = id_sk.verifying_key().to_bytes();
     let x_sk_raw = StaticSecret::from(rand_seed());

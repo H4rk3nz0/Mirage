@@ -7,6 +7,72 @@ then, pre-releases may make breaking changes between versions.
 
 ## [Unreleased]
 
+## [0.2.1-alpha.1] - 2026-12-27
+
+### Added
+
+- Added offline JSON checks for both daemons and a [local comparison tool](docs/configuration.md#compare-a-pair-without-exchanging-private-files).
+- `mirage-setup --help` and `--version` now exit without opening the wizard.
+  Unexpected arguments are rejected without echoing them.
+- Desktop users can cancel a file check independently of an active connection.
+  Activity truncates long messages and continues after malformed text.
+- The client, GUI and CLI use a shared [status schema](docs/status.md).
+  The desktop distinguishes incompatible replies from a temporarily unavailable
+  status. `mirage-client status --json` reports aggregate counters only.
+- CI checks the [Cargo workspace map](docs/workspace-map.md), verifies archived
+  benchmark inputs and compares optional runs with virtual-time baselines.
+- The release workflow generates and verifies a [package and dependency inventory](docs/release-inventory.md)
+  before producing the checksums. It also checks the launchers, icons and
+  version output in the extracted Debian and AppImage packages.
+
+### Security
+
+- Updated the v1 session to stable ML-KEM 0.3.7 and Snow 0.9.7. Session
+  secrets now clear on drop, including interrupted handshakes. Direct Rust
+  callers must borrow ML-KEM results via `as_bytes()`.
+- Validate bridge credentials, including the current and previous
+  operator public keys, before startup or persistence of admin edits.
+- Added [experimental dual signatures](docs/post-quantum.md) for client and
+  bridge configuration and release manifests. The feature is off by default.
+
+### Fixed
+
+- The setup wizard uses plain text when Command Prompt cannot display ANSI
+  colours. Redirecting output or setting `NO_COLOR` also disables colour.
+- Switching profiles stops late messages from the previous client appearing
+  in Activity. If an output reader fails to start, the desktop stops the
+  new client and lets you retry.
+- Saving a file profile now stores the full path so it still opens after
+  a change of working directory. Existing profiles keep their original paths
+  until you save them again.
+- The desktop refuses to edit a store with duplicate profile names.
+  A single replacement or removal could previously affect multiple rows.
+  Names remain case-sensitive.
+- The mobile packet-flow tests now fail if the local runtime cannot start.
+  They check callback delivery, queue limits and shutdown in memory.
+- Setup checks all destinations and collects overwrite approvals before
+  writing. It preserves explicit padding and multiplexing choices on both
+  sides and replaces the bridge identity last.
+- Client and bridge accept positional paths and `--config`. Mistyped or
+  conflicting flags fail before startup. Offline checks skip network and
+  state setup. Bridge `--doctor` reports reachability failures via exit status.
+- Client `connect` and `doctor` handle piped invites and environment-only
+  options consistently. Explicit inputs take precedence. Diagnostic output
+  no longer repeats the invite.
+- The desktop client requests the operator's Reality hostname for an invite,
+  sends the invite through stdin and reconnects using the active profile.
+  Profile updates are atomic and report read or write failures.
+
+### Changed
+
+- The desktop separates local proxy readiness from connection status.
+  You can review a diagnostic summary before copying it.
+- Queue measurements report buffered application data separately from
+  bytes written to the wire.
+- Generated systemd units target systemd 251+ and load private files as
+  read-only credentials. Publisher templates are opt-in and require a
+  matching operator file supplied separately.
+
 ## [0.2.0-alpha.3] - 2026-11-10
 
 ### Security
@@ -73,19 +139,9 @@ tests.
   payload-invariance tests assert the default path. Enabling it is gated on the `W`
   sweep against ΔACF with a real-traffic baseline, which has not been run.
 
-- **An adversarial probe suite** (`scripts/probe-suite/`). Active probing is what
-  actually kills deployed circumvention systems; this repository had sixteen files
-  of traffic-analysis tooling and none for probing. Seventeen probe classes, scored
-  two ways: `partition.py` asks whether an endpoint answers some classes locally
-  (needs **nothing but the bridge's address**), `compare.py` asks whether it responds
-  identically to the real host (needs a synchronised capture of that host).
-
-- **The client bounds what an application can push into a paced tunnel.** Under
-  Proteus the service rate is fixed by the cover, so an app offering more than the
-  envelope carries drives queue delay to divergence, something times out, the user
-  retries, and offered load rises again. That positive feedback is the "egress
-  down under load, never idle" collapse: a queueing failure wearing the costume of
-  a transport fault.
+- **Client backpressure.** When applications write faster than the fixed
+  Proteus service rate, queued data can delay requests long enough for
+  clients to retry. Each retry adds to the backlog.
 
   The local SOCKS socket's receive buffer is now clamped so the application's own
   congestion control backs off, with no new protocol and no signalling. Sized as
@@ -93,24 +149,14 @@ tests.
   and `cover_gap_secs(0.99)` - rather than a constant. The lever is on the SOCKS
   side only: TCP window sizes are in the clear, so applying it to the carrier
   would publish an unusual window to anyone watching.
-- **Admission control** at `rho_max = 0.85`, refusing with a proper SOCKS reply
-  rather than accepting and stalling - a refusal that returns promptly lets an
-  application's retry logic behave sanely, where a hang produces the amplification
-  the mechanism exists to prevent. Refusals are logged, because refusal *rate* is
-  the only signal an operator has that the cover profile is undersized for the
-  workload.
-- **An adversarial probe suite** (`scripts/probe-suite/`). Active probing is what
-  actually kills deployed circumvention systems; this repository had sixteen files
-  of traffic-analysis tooling and none for probing.
-
-  17 probe classes, interleaved ABAB against the real cover host **in-session** so
-  drift cannot align with the label. The pass criterion is byte-and-timing
-  **indistinguishability, not rejection** - a bridge that cleanly refuses a
-  malformed probe has told the prober it is not a web server.
-
-  It refuses rather than reports when it cannot mean what it says: a run with no
-  successful real-host observations is a broken reference arm, not a suspicious
-  bridge.
+- **Admission control.** At `rho_max = 0.85` the client returns a SOCKS
+  refusal promptly so the application can handle the failure. The log
+  records refusals to help operators assess capacity.
+- **Probe suite** (`scripts/probe-suite/`). The suite covers 17 classes.
+  `partition.py` checks local responses. `compare.py` uses a synchronized
+  reference capture. The comparison covers response bytes and timing,
+  alternates observations within a session and requires at least one
+  successful reference observation.
 - **A response-support test**, which is the durable form of the timing result. A
   splice cannot answer before one network round trip, so its response distribution
   has a hard floor the real host does not have. Every mitigation an operator
@@ -176,20 +222,13 @@ tests.
   four-class re-take is pre-registered in the v2 plan with per-class expectations so
   it can falsify rather than confirm.
 
-- **The browser capture tap silently dropped every long-lived connection.** It
-  wrote a trace only after both pump threads joined - that is, only when the
-  connection *closed* - so anything still open when the browser exited was never
-  written. Measured: a 45 s video session produced 47 connection files across 22
-  hosts and **not one of them was the video stream**. The short-lived background
-  connections (telemetry, safebrowsing, settings) all closed and were recorded;
-  the single long-lived connection carrying the segments vanished.
-
-  The failure looks exactly like success - a healthy directory full of traces,
-  none of them the traffic under study. Any capture taken before this fix
-  under-represents long-lived connections, which is the population the trace
-  library exists to model. Now flushed on SIGTERM/SIGINT/exit, marked
-  `closed=false` so a truncated final gap is not mistaken for a real one, and
-  written via rename so a reader can never see a half-written trace.
+- **Incomplete browser captures.** The recorder wrote each trace only
+  after both pump threads finished. A 45-second video session produced
+  47 files across 22 hosts but omitted the video stream, which was
+  still open at exit. Earlier captures undercount long-lived connections.
+  The recorder now flushes on SIGTERM, SIGINT and exit. It marks open
+  connections `closed=false` so readers can exclude the truncated final
+  gap, and renames completed files into place.
 
 - **Segmented video at library defaults is a different cover class than measured.**
   The prior HLS capture ran `hls.js` at `maxBufferLength: 10`, a third of the
@@ -236,10 +275,9 @@ tests.
   the bridge's own connect was free on loopback while it paid the cover's in full.
   Modelled at the cover's distance the same run separates 15 of 17 classes at N=1.
 
-  No enforcement yet. The figures come from a bridge on loopback and are a lower
-  bound on a real deployment's gap, not a measurement of one - the honest test needs
-  a bridge genuinely remote from the prober, at two or three known cover distances so
-  the slope is measured rather than a single point.
+  No enforcement yet. The loopback results provide a lower bound.
+  Estimating the slope requires remote measurements at multiple known
+  distances.
 
 ### Fixed
 - **The probe decoys defaulted to nothing, and setting them "correctly" did not
@@ -425,12 +463,9 @@ itself turned out to be untested, and testing them changed the answers.
   duration resolves through one `Theme` global. Replaces 15 one-off hex colours,
   13 border radii and 9 font sizes with a palette, a 4px scale, three radii and a
   six-step ramp.
-- **Windows 98 easter egg in the client GUI.** Five clicks on the connection orb
-  re-skins the app; five more restore it. 98.css is a stylesheet and Slint has no
-  CSS, so its values are hand-ported - including the 2px bevel, drawn as eight
-  1px edge rectangles since Slint has no inset shadow. See
-  [`docs/gui-retro-easter-egg.md`](docs/gui-retro-easter-egg.md). Not persisted:
-  an easter egg you cannot escape is a bug.
+- **Temporary Windows 98 theme.** Five clicks on the connection orb
+  switched themes. Five more restored the original. The Slint version of
+  the 98.css bevel used eight 1px edge rectangles for a 2px border.
 - **DNS TXT discovery can now rotate itself, via RFC 2136 dynamic update.**
   `DnsTxtChannel::publish` refuses - pushing a record needs authority over the
   zone, which a resolver does not have - so the channel could only be maintained
@@ -487,32 +522,21 @@ itself turned out to be untested, and testing them changed the answers.
     separation.
 
 ### Changed
-- **Client GUI restyle.** Text inputs are built from primitives instead of
-  `std-widgets` `LineEdit`, which carried Slint's own theme and read as pasted in
-  from another application. Unavailable actions are quiet controls rather than
-  faded bright ones - dimming a saturated accent to 45% reads as broken, not as
-  "fill something in first". The connection orb has its own state palette instead
-  of borrowing three accents and a text colour.
-- **`--check-config` reports resolved state, not configured state.** It now
-  prints `stream_mux_enabled` and which shaping branch is live
-  (target-conditioned vs generic, and which directory is missing). A dump that
-  omits a defaulted value is a faithful record of an ambiguous one.
+- **Client GUI.** Custom text fields replaced the stock Slint `LineEdit`.
+  Disabled controls now use neutral colours. The connection orb has a
+  separate palette for its states.
+- **Configuration checks.** `--check-config` now prints the effective
+  `stream_mux_enabled` value, the selected shaping branch
+  (target-conditioned or generic) and any missing directory.
 
 ### Fixed
-- **Proteus silently wore generic cover, and nothing could tell you.** The
-  fallback from target-conditioned to generic selection was unreported at every
-  layer: no config, log, or diagnostic distinguished them, and the automatic path
-  could not produce the good mode at all. A prober saw the real cover host while
-  a passive observer saw a flow recorded elsewhere, and neither layer can detect
-  the disagreement alone. `resolve_profile_match` now returns the branch as a
-  value consumed by the runtime, the diagnostic and the refusal alike. A *pinned*
-  library missing its host directory is refused at startup - that mismatch is
-  permanent - unless `proteus_generic_cover_ok` is set.
-  - **Every separability number recorded before this release was measured in the
-    generic-fallback mode**, which this codebase's own selection comment
-    describes as separable. They describe a configuration that no longer starts
-    and do not transfer. See the note at the top of "What is measured, and what
-    is not" in [`docs/proteus.md`](docs/proteus.md).
+- **Unreported profile fallback.** The previous automatic path selected
+  generic cover even when a target-specific profile was expected.
+  The runtime and diagnostics now use the same result from
+  `resolve_profile_match`. A pinned library with no host directory
+  fails at startup unless `proteus_generic_cover_ok` is set.
+  Earlier separability measurements used generic fallback. They do
+  not apply to the new default. See the [measurement limits](docs/proteus.md).
 - **The client GUI ignored clicks under native Wayland.** Same binary, same
   window: pointer events reached `TouchArea`s under X11 and were silently dropped
   on a Wayland surface, with the window drawing perfectly and simply not
@@ -868,8 +892,8 @@ itself turned out to be untested, and testing them changed the answers.
   invite).
 
 ### Changed
-- The README now headlines Proteus as the flagship Reality upgrade; the feature
-  and operator docs cover cover classes, paranoid mode, and the cover recorder.
+- Updated the README and the feature and operator guides to describe
+  Proteus, cover classes, paranoid mode and the recorder.
 
 ### Security
 - Admin web UI: the access token is no longer written to the structured log
@@ -995,29 +1019,11 @@ for releases before it are below.*
   client with the `.mirage` address re-derives the key. (The interactive
   rendezvous plane - intro/rendezvous bridge roles, service daemon, client
   resolver - remains future work; this is the descriptor plane only.)
-- **Predictive entropy-DPI steering (a self-adversary prior on transport
-  selection).** *Honest framing:* this is a static per-transport prior, not the
-  live "grades its own egress" closed loop an earlier draft implied - the client
-  runs the classifier on a representative wire-character per transport, not on
-  tapped wire bytes (a live per-flow tap is the follow-up that would make it
-  adaptive). The adaptive router learned
-  only from dial *outcomes*: a transport that connects scored well, one that got
-  blocked scored badly - reactive, so by the time the block arrives the client has
-  already been fingerprinted. Now the client runs a censor's **own**
-  fully-encrypted-traffic classifier (Wu et al., USENIX Security 2023 - the GFW's
-  entropy-DPI heuristic) against each transport's first-packet egress character
-  and folds a **predictive** negative reward into the per-network EXP3 selector, so
-  a carrier that frames Noise/obfs directly on TCP (a uniformly-random first packet
-  entropy-DPI blocks on sight) is dispreferred in favour of TLS/HTTP-wrapped
-  carriers - *before* it is blocked. No upstream circumvention tool grades its own
-  egress this way. Three dampers keep the feedback loop from oscillating (the risk
-  a naive coupling would hit): an EWMA over samples, a min-sample hysteresis gate,
-  and a bounded penalty that floors the reward multiplier so a flagged transport
-  stays explorable rather than being abandoned (a censor's entropy rule can lift).
-  Keyed per network, matching the router's per-network state. The current wiring
-  feeds the classifier a representative first-packet *character* per transport (a
-  predictive prior, correct for every transport today); a live per-flow tap that
-  makes it fully adaptive is a follow-up - the dampers are in place for it.
+- **Transport selection.** The router now combines connection outcomes
+  with a per-transport estimate based on a fixed sample. The classifier
+  uses the heuristic described by Wu et al. (USENIX Security 2023).
+  It does not inspect live connections. The selector keeps per-network
+  state and limits how much the estimate affects the score.
 - **Length-*sequence* measurement for the flow-shape distinguisher, plus an
   opt-in conditional record-length process.** The `mirage-adversary` flow
   classifier gained **sequential** features (lag-1 autocorrelation, mean run
@@ -1037,32 +1043,17 @@ for releases before it are below.*
   gap for real traffic needs a capture-calibrated phase-state model, tracked as a
   residual. (The marginal-preservation property `(1-a)*pi + a*I => pi` and the
   distinguisher's new features are both genuinely useful and retained.)
-- **Epoch-ratcheted Reality anti-probe (closes pubkey-only bridge enumeration
-  for invite-reached bridges; opt-in, and not yet possible for cohort bridges).**
-  The Reality carrier's auth probe MAC keyed off the bridge's X25519 static key,
-  whose *public* half is published in the signed announcement broadcast on public
-  discovery channels (Nostr/DNS-TXT/CT). A censor who scraped one announcement
-  could forge a valid probe and permanently confirm the IP is a Mirage bridge -
-  with no invite or token (the same structural weakness as REALITY short-IDs). The
-  probe MAC now additionally binds a **per-epoch secret** derived from a per-bridge
-  root delivered only in the authenticated **invite**
-  (`INVITE_EXT_REALITY_PROBE_ROOT`, mirroring the existing QUIC-obfs-secret
-  extension) and re-derived by the bridge from its static secret - so scraping an
-  announcement no longer confirms a bridge. The epoch index is read from the
-  probe's own timestamp on both sides, so this adds **zero wire bytes** and needs
-  no negotiation. **The guided single-bridge deploy closes the hole automatically:**
-  `mirage-setup` writes `reality_probe_accept_legacy: false` into the new bridge
-  config - its bridge is reached only via the invite it mints (which carries the
-  root), so no legacy-probe clients can exist. **Everything else stays seamless:**
-  the daemon default is the permissive `true` (so clients holding pre-extension
-  invites, and clients reaching a bridge via the cohort service - who hold no
-  per-bridge invite for it - keep working), and the bridge logs a startup warning
-  that the hole is open until the operator flips the flag. Set it `false` only for
-  a bridge whose clients are **all** invite-reached; a cohort-reached bridge must
-  keep `true` until per-bridge roots can propagate confidentially through the
-  cohort service (a follow-up). An all-zero root is byte-identical to the legacy
-  probe. Operators provision nothing new: the root derives from the bridge key the
-  mint already holds.
+- **Reality invite compatibility.** The new invite extension
+  (`INVITE_EXT_REALITY_PROBE_ROOT`) supplies the per-bridge root for
+  epoch authentication. The wire length is unchanged. The previous
+  public-key-only behaviour remains available whenever the daemon
+  accepts legacy clients. The single-bridge wizard sets
+  `reality_probe_accept_legacy: false` because every client receives the
+  root in its invite. The daemon still defaults to `true` and logs a
+  warning at startup. Older invites and clients using the cohort service
+  require that default until they can receive the per-bridge root
+  privately. An all-zero root produces the legacy bytes. The mint derives
+  the root from its existing bridge key.
 - **Transparent system-wide VPN (TUN mode).** A new `mirage-tun` crate adds a
   userspace IP stack (built on `smoltcp`) that terminates **every** TCP and UDP
   flow off an OS TUN device and tunnels it through Mirage - so all traffic
@@ -1107,13 +1098,12 @@ for releases before it are below.*
   discovery/announcement, in both the new-deployment and client-from-invite
   flows. The generated invite now advertises the hysteria2, meek, and WebRTC
   capability bits (hysteria2 was previously missing from the cap set).
-- **Stream multiplexing - the browser now actually works.** Previously every
-  local connection opened its own bridge session: a full Noise+ML-KEM handshake,
-  a single-use capability token, and a bridge per-IP concurrency slot *per
-  connection*. A browser opens 100-300 parallel connections to load one page, so
-  it exhausted the ~8-token bootstrap pool, blew through the bridge's per-IP
-  concurrency cap (32) and rate limit (60/min), and most connections failed -
-  while a single `curl` sailed through. Mirage now multiplexes many streams over
+- **Stream multiplexing.** Each local connection previously consumed a
+  Noise+ML-KEM handshake, a single-use capability token and a bridge
+  concurrency slot. A page with 100–300 parallel connections could exhaust
+  the initial pool of roughly eight tokens, the per-IP limit of 32
+  connections and the rate limit of 60 per minute. A single `curl`
+  request could still succeed. Mirage now multiplexes many streams over
   a small pool of long-lived carriers (`mirage-mux`'s new async driver wraps the
   authenticated session; one carrier serves up to 200 streams), so one user
   costs **O(1)** handshakes / tokens / per-IP slots instead of O(connections).

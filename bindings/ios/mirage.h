@@ -1,9 +1,8 @@
 // Mirage mobile FFI — C ABI for iOS (and other C hosts).
 //
-// Matches the exported symbols in crates/mobile-ffi/src/cabi.rs. Kept
-// hand-written (the surface is tiny and stable); if it grows, generate it with
-// cbindgen instead. Include this in the bridging header of the Swift
-// NEPacketTunnelProvider target (see bindings/ios/PacketTunnelProvider.swift).
+// Keep these declarations in sync with crates/mobile-ffi/src/cabi.rs.
+// Include this file in the bridging header for the NEPacketTunnelProvider
+// target (see bindings/ios/PacketTunnelProvider.swift).
 
 #ifndef MIRAGE_H
 #define MIRAGE_H

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Embeddable Mirage client library: a single dependency that any application (browser ext, mobile, TUN device, sidecar) can pull in to gain Mirage tunnel capability"
+description = "Embeddable Mirage client library"
 
 [dependencies]
 mirage-crypto = { workspace = true }

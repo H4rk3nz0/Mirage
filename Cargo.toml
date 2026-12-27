@@ -43,7 +43,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0-alpha.3"
+version = "0.2.1-alpha.1"
 # MSRV. Must match rust-toolchain.toml. RustCrypto's patched crypto-bigint
 # requires 1.87; all workspace crates inherit this version.
 edition = "2021"
@@ -51,7 +51,8 @@ rust-version = "1.87"
 license = "AGPL-3.0-or-later"
 authors = ["Mirage contributors"]
 
-# Workspace-level lints. Every crate inherits via `[lints] workspace = true`.
+# Crates opt into workspace lints with `[lints] workspace = true`. CI also
+# checks all targets and forbids unsafe code outside the GUI and mobile FFI.
 # Under the "lives at stake" threat model, warnings in security-critical code
 # are technical debt that must not ship. Deny by default; annotate specific
 # exceptions inline with rationale.
@@ -104,8 +105,10 @@ float_arithmetic = "allow"
 [workspace.dependencies]
 # Pin cryptographic dependencies. Review vectors and interoperability tests
 # when changing versions, especially across major releases.
-snow = "=0.9.6"
-ml-kem = { version = "=0.3.0-rc.0", features = ["getrandom", "zeroize"] }
+snow = "=0.9.7"
+# Stable release compatible with the workspace's Rust 1.87 toolchain.
+ml-kem = { version = "=0.3.7", features = ["getrandom", "zeroize"] }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "zeroize"] }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core", "zeroize"] }
 x25519-dalek = { version = "=2.0.1", features = ["static_secrets", "zeroize"] }
 # Ristretto prime-order group for the designated-verifier OR-proof (receipt-free
@@ -113,7 +116,7 @@ x25519-dalek = { version = "=2.0.1", features = ["static_secrets", "zeroize"] }
 # pull in transitively, so this adds no new crate to the supply chain - it only
 # exposes the group ops as a direct dependency.
 curve25519-dalek = { version = "=4.1.3", features = ["zeroize"] }
-blake3 = "=1.8.4"
+blake3 = { version = "=1.8.4", features = ["zeroize"] }
 sha1 = "0.10"
 chacha20poly1305 = "=0.10.1"
 aes-gcm = "=0.10.3"

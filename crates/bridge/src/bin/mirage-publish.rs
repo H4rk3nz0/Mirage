@@ -1,29 +1,14 @@
-//! `mirage-publish` - operator-automation CLI for periodic
-//! announcement publishing (v0.1n; closes the I8 / "operator-
-//! published announcements" automation gap noted on the active
-//! roadmap).
-//!
-//! # Why a separate binary
-//!
-//! The bridge daemon does NOT hold the operator's Ed25519
-//! signing key - that's the whole point of the operator/bridge
-//! separation. So the bridge can't sign announcements on its own
-//! schedule. The pre-v0.1n flow had operators driving
-//! `mirage_discovery::OperatorPublisher` from their own Rust
-//! glue or shell scripts; this CLI replaces that with a
-//! cron-runnable one-shot.
+//! `mirage-publish` signs and publishes bridge announcements once per run.
+//! Schedule it on the operator's host so the bridge daemon never needs
+//! the operator's Ed25519 signing key.
 //!
 //! # Threat-model placement
 //!
-//! - This binary HOLDS the operator SK during its short run.
-//!   Operators MUST keep the SK on the same host that runs this
-//!   tool - typically NOT the bridge host. A pattern that works
-//!   well: keep the SK on a dedicated "operator workstation"
-//!   that has outbound access to Nostr relays but no inbound
-//!   exposure. A systemd-timer fires this CLI hourly.
-//! - The published bytes are operator-signed announcements;
-//!   compromise of the signing key allows forging future
-//!   announcements (covered by the rotation tooling, v0.1i).
+//! - Keep the signing key on the host running this command. An hourly
+//!   systemd timer can run it on a dedicated workstation with outbound
+//!   access to Nostr relays and no inbound exposure.
+//! - A compromised signing key allows forged announcements. See the
+//!   key rotation tooling introduced in v0.1i.
 //!
 //! # Usage
 //!

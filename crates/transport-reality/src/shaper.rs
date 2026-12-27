@@ -24,9 +24,9 @@
 //! (regression: `handshake_and_roundtrip_large_payload_record_split`). By default
 //! the stream shapes to a **calibrated record-size distribution** (i.i.d. draws
 //! from [`TrafficProfile::browser_https`] via [`RecordShaper::from_profile`]).
-//! Inter-record timing jitter is NOT applied (#18): a uniform-[0,50] ms draw
+//! Inter-record timing jitter is NOT applied (#18): a uniform-`[0,50]` ms draw
 //! was removed because it masked nothing it claimed and was itself a tell.
-//! Capture-calibrated inter-record cadence is deferred (see [`carrier`]).
+//! Capture-calibrated inter-record cadence is deferred (see [`carrier`](crate::carrier)).
 //!
 //! # Split policy
 //!
@@ -102,7 +102,7 @@ pub enum SplitSource {
     /// OPT-IN ONLY (i.i.d. [`Self::Cdf`] remains the default). IMPORTANT, measured:
     /// against a synthetic bimodal cover this does NOT beat i.i.d. - the bulk-run
     /// structure that a sequence classifier keys on is driven by the APPLICATION's
-    /// large writes (which [`cdf_split`] already fragments into runs of max-size
+    /// large writes (which `cdf_split` already fragments into runs of max-size
     /// records, identically for every source), not by the sub-max shaping. A
     /// faithful certification (marginal AND the continuous partial-record
     /// structure) requires a real cover pcap; until a deployment has one and has

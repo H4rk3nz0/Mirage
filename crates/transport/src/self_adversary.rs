@@ -36,7 +36,7 @@
 //!
 //! # Current wiring vs. the forward-looking design
 //!
-//! The client currently feeds [`Self::observe`] a *representative* first-packet
+//! The client currently feeds [`SelfAdversary::observe`] a *representative* first-packet
 //! sample per transport (a character model - what the carrier's outer framing
 //! looks like), not a live per-flow socket tap. So the verdict is a constant per
 //! transport, the loop reduces to standard EXP3 on stationary rewards (provably

@@ -1,0 +1,1127 @@
+{
+  "schema_version": 7,
+  "test_sha256": "f5e0eece3bcf7fe7d018306a38425220d34e929e1dc7041870984d96a6397670",
+  "windows_build": 29648,
+  "warmup_cycles_each": 1,
+  "samples": [
+    {
+      "scheduled_s": 0,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 12
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 15
+      },
+      "threads": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 17
+      },
+      "helpers": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 18
+      }
+    },
+    {
+      "scheduled_s": 1,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 1009
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 1011
+      },
+      "threads": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 1012
+      },
+      "helpers": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 1013
+      }
+    },
+    {
+      "scheduled_s": 3,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 3018
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 3019
+      },
+      "threads": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 3019
+      },
+      "helpers": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 3020
+      }
+    },
+    {
+      "scheduled_s": 6,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 6018
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 6019
+      },
+      "threads": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 6021
+      },
+      "helpers": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 6022
+      }
+    },
+    {
+      "scheduled_s": 10,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 10009
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 10010
+      },
+      "threads": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 10011
+      },
+      "helpers": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 10012
+      }
+    },
+    {
+      "scheduled_s": 20,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 20015
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 20018
+      },
+      "threads": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 20020
+      },
+      "helpers": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 20021
+      }
+    },
+    {
+      "scheduled_s": 30,
+      "phase": "settling",
+      "idle": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 30007
+      },
+      "restart": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 30010
+      },
+      "threads": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 30011
+      },
+      "helpers": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 30012
+      }
+    },
+    {
+      "scheduled_s": 45,
+      "phase": "settling",
+      "idle": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 45010
+      },
+      "restart": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 45011
+      },
+      "threads": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 45013
+      },
+      "helpers": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 45014
+      }
+    },
+    {
+      "scheduled_s": 60,
+      "phase": "settling",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 60052
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 60060
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 60071
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 60073
+      }
+    },
+    {
+      "scheduled_s": 70,
+      "phase": "baseline",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 70011,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 70033
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 70037,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 70037
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 70041,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 70042
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 70043,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 70044
+      }
+    },
+    {
+      "scheduled_s": 75,
+      "phase": "baseline",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 75017,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 75018
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 75020,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 75021
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 75022,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 75023
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 75024,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 75024
+      }
+    },
+    {
+      "scheduled_s": 80,
+      "phase": "baseline",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 80014,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 80015
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 80018,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 80019
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 80021,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 80022
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 80024,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 6,
+          "departed": 0,
+          "added": 0
+        },
+        "captured_ms": 80025
+      }
+    },
+    {
+      "scheduled_s": 90,
+      "phase": "work",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 90007
+      },
+      "restart": {
+        "handles": 157,
+        "threads": 8,
+        "elapsed_ms": 90009
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 90010
+      },
+      "helpers": {
+        "handles": 159,
+        "threads": 6,
+        "elapsed_ms": 90011
+      }
+    },
+    {
+      "scheduled_s": 105,
+      "phase": "work",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 105031
+      },
+      "restart": {
+        "handles": 157,
+        "threads": 8,
+        "elapsed_ms": 105045
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 105047
+      },
+      "helpers": {
+        "handles": 159,
+        "threads": 6,
+        "elapsed_ms": 105059
+      }
+    },
+    {
+      "scheduled_s": 120,
+      "phase": "work",
+      "idle": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 120011
+      },
+      "restart": {
+        "handles": 165,
+        "threads": 10,
+        "elapsed_ms": 120016
+      },
+      "threads": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 120018
+      },
+      "helpers": {
+        "handles": 149,
+        "threads": 6,
+        "elapsed_ms": 120021
+      }
+    },
+    {
+      "scheduled_s": 135,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 135016
+      },
+      "restart": {
+        "handles": 153,
+        "threads": 7,
+        "elapsed_ms": 135021
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 135023
+      },
+      "helpers": {
+        "handles": 147,
+        "threads": 5,
+        "elapsed_ms": 135025
+      }
+    },
+    {
+      "scheduled_s": 150,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 150010
+      },
+      "restart": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 150012
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 150014
+      },
+      "helpers": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 150015
+      }
+    },
+    {
+      "scheduled_s": 165,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 165011
+      },
+      "restart": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 165013
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 165015
+      },
+      "helpers": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 165016
+      }
+    },
+    {
+      "scheduled_s": 180,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 3,
+        "elapsed_ms": 180016
+      },
+      "restart": {
+        "handles": 149,
+        "threads": 6,
+        "elapsed_ms": 180019
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 3,
+        "elapsed_ms": 180021
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 180022
+      }
+    },
+    {
+      "scheduled_s": 195,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 195017
+      },
+      "restart": {
+        "handles": 149,
+        "threads": 6,
+        "elapsed_ms": 195019
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 195027
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 195031
+      }
+    },
+    {
+      "scheduled_s": 210,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 210019
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 210030
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 210046
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 210051
+      }
+    },
+    {
+      "scheduled_s": 240,
+      "phase": "final",
+      "idle": {
+        "handles": 144,
+        "threads": 3,
+        "elapsed_ms": 240019,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 3,
+          "departed": 3,
+          "added": 0
+        },
+        "captured_ms": 240027
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 240034,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 4,
+          "departed": 2,
+          "added": 1
+        },
+        "captured_ms": 240035
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 3,
+        "elapsed_ms": 240041,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 3,
+          "departed": 3,
+          "added": 0
+        },
+        "captured_ms": 240042
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 240048,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 4,
+          "departed": 2,
+          "added": 2
+        },
+        "captured_ms": 240049
+      }
+    },
+    {
+      "scheduled_s": 245,
+      "phase": "final",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 245018,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 3,
+          "departed": 3,
+          "added": 1
+        },
+        "captured_ms": 245020
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 245022,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 4,
+          "departed": 2,
+          "added": 1
+        },
+        "captured_ms": 245022
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 245033,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 3,
+          "departed": 3,
+          "added": 1
+        },
+        "captured_ms": 245033
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 245039,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 4,
+          "departed": 2,
+          "added": 2
+        },
+        "captured_ms": 245040
+      }
+    },
+    {
+      "scheduled_s": 250,
+      "phase": "final",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 250022,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 3,
+          "departed": 3,
+          "added": 1
+        },
+        "captured_ms": 250025
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 250034,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 4,
+          "departed": 2,
+          "added": 1
+        },
+        "captured_ms": 250035
+      },
+      "threads": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 250040,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 3,
+          "departed": 3,
+          "added": 1
+        },
+        "captured_ms": 250041
+      },
+      "helpers": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 250054,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "thread_overlap": {
+          "retained": 4,
+          "departed": 2,
+          "added": 2
+        },
+        "captured_ms": 250056
+      }
+    }
+  ],
+  "outcomes": {
+    "idle": {
+      "sent_ms": 80025,
+      "cycles": 0,
+      "duration_ms": 0,
+      "reader_joins": 0,
+      "validation_joins": 0,
+      "client_reaps": 0,
+      "validation_reaps": 0,
+      "exit_code": 0
+    },
+    "restart": {
+      "sent_ms": 80048,
+      "cycles": 1000,
+      "duration_ms": 68183,
+      "reader_joins": 3000,
+      "validation_joins": 1000,
+      "client_reaps": 1000,
+      "validation_reaps": 1000,
+      "exit_code": 0
+    },
+    "threads": {
+      "sent_ms": 80050,
+      "cycles": 1000,
+      "duration_ms": 2884,
+      "thread_joins": 4000,
+      "helper_waits": 0,
+      "exit_code": 0
+    },
+    "helpers": {
+      "sent_ms": 80050,
+      "cycles": 1000,
+      "duration_ms": 37838,
+      "thread_joins": 0,
+      "helper_waits": 2000,
+      "exit_code": 0
+    }
+  },
+  "stage": "completed"
+}

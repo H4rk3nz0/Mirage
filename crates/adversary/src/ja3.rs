@@ -119,7 +119,7 @@ pub async fn ja3_uniform_population_skew(n_sessions: usize) -> AdversaryResult {
     Ok(DetectionVerdict::Defended)
 }
 
-/// Boxed [`Adversary`] for the JA3 attack - usable in lists.
+/// Boxed [`Adversary`](crate::Adversary) for the JA3 attack - usable in lists.
 pub struct Ja3SignatureMatch {
     /// Number of sessions to sample.
     pub n_sessions: usize,

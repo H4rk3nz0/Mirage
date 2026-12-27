@@ -11,34 +11,39 @@
 
 # Mirage
 
-Mirage is a self-hosted proxy for networks that block ordinary routes to the
-internet. A client accepts application traffic through SOCKS5 or a TUN
-interface, encrypts it, and sends it to an operator's bridge. The exit bridge
-opens the destination connection. The encrypted session can use different
-carriers, so an operator can choose a path that works on a given network.
+[Engineering roadmap](docs/development-plan.md) · [Workspace map](docs/workspace-map.md) · [Release inventory](docs/release-inventory.md)
 
-Mirage is alpha software. Its wire formats and configuration may change, and
-its traffic has not been shown indistinguishable from a matched real service.
-Read the [security model](docs/security-model.md) before using it in a hostile
-network.
+Mirage is a self-hosted proxy. The client takes traffic from SOCKS5 or a
+TUN interface and sends it through an encrypted session to a bridge.
+The exit bridge connects to the destination. Operators can choose from
+several carriers to suit the network.
+
+Mirage is in alpha. Wire formats and configuration can change. Tests have
+yet to establish whether observers can distinguish Mirage traffic from a
+real service under the same conditions. Read the [security model](docs/security-model.md)
+before using Mirage on a hostile network.
 
 ## Quick start
 
 Install a [release archive](../../releases) or [build from source](#releases-and-development).
-To connect, obtain a `mirage://...` invite from the bridge operator. The invite
-contains the bridge's identity, an access credential, and initial connection
-details. Store it as a secret.
+Ask the bridge operator for a private `client.json` or an invite and the
+matching connection settings. Both the file and the invite grant access.
+Keep them private.
 
-Create `client.json`:
+If the operator supplies an invite for a Reality bridge with default settings,
+create `client.json` and replace both placeholders with the supplied values.
 
 ```json
 {
   "local_bind": "127.0.0.1:1080",
-  "invite": "mirage://..."
+  "invite": "mirage://...",
+  "reality_enabled": true,
+  "reality_sni": "hostname-from-operator.example"
 }
 ```
 
 ```sh
+mirage-client client.json --check-config
 mirage-client client.json
 ```
 
@@ -49,16 +54,21 @@ through the bridge. For example:
 curl --proxy socks5h://127.0.0.1:1080 https://example.com
 ```
 
-Run `mirage-client-gui` to connect through the desktop client. It accepts the
-same invite and manages profiles and reconnects. TUN mode is available for
+Run `mirage-client-gui` to select the file or enter an invite and Reality SNI.
+Use the file for other carriers or custom settings. TUN mode is available for
 device routing; its DNS and platform limits are described in the
 [client guide](docs/getting-started.md#4-whole-device-vpn-optional).
 
-To run a bridge, you need a publicly reachable address and port. Use the setup
-wizard and share the invite it creates through a private channel:
+To run a bridge, you need a reachable address and port. Choose **New
+deployment** in the setup wizard. It stores the invite in `client.json` and
+keeps the bridge keys in `bridge.json`. Share only the client file through a
+private channel. **Bridge only** writes the invite to a separate private
+file, by default `invite.txt`. Neither summary prints the invite.
 
 ```sh
 mirage-setup
+mirage-bridge bridge.json --check-config
+mirage-client client.json --check-config
 mirage-bridge bridge.json
 ```
 
@@ -69,15 +79,18 @@ to service logs. See the [operator instructions](docs/operators.md#8-admin-web-u
 
 The [client guide](docs/getting-started.md) covers GUI, TUN, and troubleshooting.
 The [operator guide](docs/operators.md) covers service installation, access,
-rotation, and multi-hop deployments.
+rotation, and multi-hop deployments. See the [protocol map](docs/protocol-map.md)
+for carrier requirements and the limits of configuration checks.
+
+The v1 session uses Noise XX and ML-KEM-768. For deployment files, the
+[post-quantum signing preview](docs/post-quantum.md) adds a separate
+Ed25519 and ML-DSA-65 check. It is disabled in standard builds.
 
 ## How the stack fits together
 
-Mirage has two separate cover goals. A carrier should start with protocol bytes
-that make sense for its claimed service, rather than unexplained ciphertext.
-Proteus separately shapes sizes, directions, and timing after the connection
-starts. Passing either check alone does not establish that the whole flow
-matches genuine use of that service.
+The carrier determines what the opening exchange looks like. Once the
+connection starts, optional Proteus pacing controls record sizes, direction
+and timing. A match at either stage tells us little about the full flow.
 
 ```text
 application -> SOCKS5 / TUN -> Mirage client -> carrier -> bridge -> destination
@@ -85,11 +98,11 @@ application -> SOCKS5 / TUN -> Mirage client -> carrier -> bridge -> destination
                               encrypted session      optional relay circuit
 ```
 
-The session authenticates the bridge and protects payloads independently of the
-carrier. Discovery updates a bridge's address for clients that already hold an
-invite; it is not a public bridge directory. A circuit can cross up to three
-bridges. Separate operators are needed if the purpose is to prevent one party
-from seeing both the client and destination.
+The session authenticates the bridge and protects payloads independently
+of the carrier. Discovery lets invited clients find a bridge after its
+address changes. A circuit can cross up to three bridges. Separate
+operators limit what each sees only when the circuit uses multiple hops.
+If no other peer qualifies, the entry bridge can also serve as the exit.
 
 | Layer | Role |
 |---|---|
@@ -99,9 +112,8 @@ from seeing both the client and destination.
 | Discovery | Invite-gated bridge updates through Nostr, DNS TXT, or the DHT. |
 | Circuit | Optional onion routing through up to three bridges. |
 
-The standard build includes the carriers below. Configuration determines which
-ones a client and bridge use. They differ in reachability, cost, and observable
-behavior; none is a universal disguise.
+The [protocol map](docs/protocol-map.md) lists which components support
+each carrier and framing option.
 
 | Carrier | Wire transport | Main constraint |
 |---|---|---|
@@ -110,10 +122,12 @@ behavior; none is a universal disguise.
 | MASQUE | HTTP/3 over QUIC | Requires UDP and a suitable HTTP/3 deployment. |
 | WebRTC | DTLS/SCTP data channel | Requires signaling and ICE; a data channel is not a video call. |
 | WebSocket | HTTP upgrade over TCP | Visible HTTP and TLS details must fit the hosting setup. |
-| meek | CDN-fronted HTTPS polling | Adds latency and depends on a working front. |
-| Shadowsocks-2022, VLESS | Proxy protocol framing | Does not by itself hide demand-shaped flow statistics. |
-| DoH, dnstt | HTTPS DNS or plain DNS queries | Lower throughput and higher overhead. |
-| obfs | Opaque TCP | Raw ciphertext can be blocked by entropy filters. |
+| meek | HTTP polling | Cleartext by default. Outer TLS requires `carrier_tls`. |
+| Shadowsocks-2022 | Proxy protocol framing | Traffic volume and timing can reflect demand. |
+| VLESS | UUID header on a compatible carrier | Requires an encrypted outer transport. |
+| DoH | HTTP polling with DNS headers | Cleartext by default. Outer TLS requires `carrier_tls`. |
+| dnstt | DNS queries | Lower throughput and higher overhead. |
+| obfs-tcp | Opaque TCP | Library and bridge support only. Raw ciphertext can be blocked by entropy filters. |
 
 See [features](docs/features.md) for enablement and [configuration](docs/configuration.md)
 for the settings. [Internals](docs/internals.md) covers the session and wire
@@ -161,20 +175,16 @@ The [cover scheduling analysis](docs/cover-scheduling.md) explains why both
 the cumulative service rate and gap structure matter. The measurements there
 are provisional because the original capture tool omitted long-lived flows.
 
-Proteus is a tradeoff, not a required setting. Leaving it off avoids the cover
-bandwidth bill and pacing delay, while exposing more demand-shaped traffic.
-`"paranoid": true` enables Proteus with other restrictive client settings;
-the bridge must still be configured compatibly. See [Proteus](docs/proteus.md)
-for the carrier coverage and measured residual signal.
+With Proteus off, the connection avoids cover bandwidth and pacing delays.
+Traffic then follows application demand more closely. The client setting
+`"paranoid": true` enables Proteus along with other restrictions. The
+bridge needs matching settings. See [Proteus](docs/proteus.md) for
+carrier coverage and measurements.
 
 ## Security and evidence
 
-Mirage authenticates sessions and restricts access with invite-carried
-credentials. The Reality-style carrier forwards unauthorized probes to a cover
-destination. Multi-hop circuits can separate client and destination knowledge
-across bridge operators.
-
-Those controls do not prove that a connection blends into ordinary traffic:
+An invite controls access to a bridge. Observers may still identify
+connections or correlate traffic across the network.
 
 | Observation | Current limit |
 |---|---|
@@ -191,25 +201,28 @@ and [security model](docs/security-model.md) explain the evidence and open
 problems. Report a concrete security weakness using the process in the
 [security model](docs/security-model.md#reporting-a-weakness).
 
-The [cover-native proposal](docs/cover-native-proposal.md) studies a genuine
-application carrier with encrypted object slots and demand-independent
-scheduling. It is unimplemented. Its proposed throughput gain requires a real
-high-rate cover workload and is bounded by that workload's usable body bytes.
+The [successor study](docs/proteus-successor-study.md) develops native video
+playback and download carriers with exact content restoration, allocation at
+body-chunk commitment, and cache selection for usable deadline service. It
+includes the earlier [cover-native proposal](docs/cover-native-proposal.md),
+mathematical limits, source review, and experiments. No successor transport or
+claimed performance improvement has been validated.
 
 ## Releases and development
 
 The [releases page](../../releases) carries archives for Linux, macOS, and
 Windows. Check [building and platforms](docs/building.md) for the target matrix,
-mobile status, and Nix builds. Verify a downloaded archive and its build
-attestation before running it:
+mobile status, and Nix builds. Save the archive and `SHA256SUMS.txt` in the
+same directory. Run both checks there before opening the archive.
 
 ```sh
-sha256sum -c SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt
 gh attestation verify <archive> --owner <ORG>
 ```
 
-Replace `<archive>` with the downloaded file and `<ORG>` with the GitHub owner
-of the release repository.
+Replace `<archive>` with the downloaded filename and `<ORG>` with the owner
+of the release repository. Check that the output shows `OK` for that exact
+archive and that attestation verification succeeds.
 
 Build from source with the toolchain in [rust-toolchain.toml](rust-toolchain.toml):
 
@@ -217,8 +230,8 @@ Build from source with the toolchain in [rust-toolchain.toml](rust-toolchain.tom
 cargo build --release --workspace
 ```
 
-The standard workspace build includes the carriers, GUI, and TUN support;
-runtime configuration selects what to use. Before submitting a change, run:
+The workspace build includes the carriers, GUI and TUN support.
+Run these checks before submitting a change.
 
 ```sh
 cargo fmt --all -- --check
@@ -227,9 +240,8 @@ cargo test --locked --workspace --all-targets
 cargo audit --deny warnings
 ```
 
-The audit command requires `cargo-audit` (CI pins version `0.22.1`). The
-narrowly triaged warnings are documented in [.cargo/audit.toml](.cargo/audit.toml);
-new untriaged advisories fail CI. CI also checks release workflows.
+CI pins `cargo-audit` to version `0.22.1` and fails on advisories outside
+the [reviewed exceptions](.cargo/audit.toml). CI also checks release workflows.
 Releases require a tag matching the workspace version, using
 `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-alpha.N` (likewise `beta` or `rc`).
 Set `[workspace.package].version` in `Cargo.toml`, run `cargo update --workspace`

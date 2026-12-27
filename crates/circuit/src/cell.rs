@@ -127,7 +127,7 @@ pub const CMD_CREATED_CONT: u8 = 0x12;
 
 /// `EXTEND_CONT`: client -> established hop, continuation chunk
 /// of `hs_msg1` when the EXTEND body is too large to fit in a
-/// single cell. Body = [`crate::extend::ExtendContBody`] -
+/// single cell. The body contains only
 /// `chunk_data`.
 ///
 /// Phase 2G addition (closes [RT-O3]). Mirage's session
@@ -206,7 +206,7 @@ pub const CMD_ESTABLISH_RENDEZVOUS: u8 = 0x15;
 pub const CMD_RENDEZVOUS_OK: u8 = 0x16;
 
 /// `INTRODUCE`: client -> introduction point. Body =
-/// [`mirage_onion::IntroduceCell`] bytes. The introduction point looks up the
+/// `mirage_onion::IntroduceCell` bytes. The introduction point looks up the
 /// service circuit registered for the addressed `intro_auth_pk` and forwards the
 /// body verbatim - it cannot read the payload's meaning, and it never learns the
 /// rendezvous point's identity in a form it can act on.
@@ -267,10 +267,10 @@ pub struct Cell {
     /// `circ_id` than Hop B's view, even for the same logical
     /// client-side circuit.
     pub circ_id: u32,
-    /// Command byte ([`CMD_*`]).
+    /// Command byte (`CMD_*`).
     pub command: u8,
     /// Unpadded body bytes. Length 0..=[`MAX_CELL_PAYLOAD`] - 0
-    /// (because the [`pad_len`] suffix is removed at decode).
+    /// (because the `pad_len` suffix is removed at decode).
     pub body: Vec<u8>,
 }
 

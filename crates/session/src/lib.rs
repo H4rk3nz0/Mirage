@@ -1,7 +1,6 @@
 //! Mirage session layer.
 //!
-//! Implements the Noise-XX + ML-KEM-768 handshake and (forthcoming) the
-//! ratcheted post-handshake session.
+//! Implements the Noise-XX + ML-KEM-768 handshake and the ratcheted session.
 //!
 //! # Module layout
 //!
@@ -9,8 +8,8 @@
 //! - [`handshake`] - initiator/responder state machines, session-key derivation (§3, §3.5)
 //! - [`error`] - session-layer errors (map to `mirage_common::Error::Session`)
 //!
-//! Post-handshake frame encryption, ratcheting (§4, §5), and encrypted alerts
-//! (§6.2) land in follow-up modules.
+//! - [`frames`] - authenticated records and directional key updates
+//! - [`stream`] - asynchronous session I/O
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

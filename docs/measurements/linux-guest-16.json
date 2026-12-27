@@ -1,0 +1,281 @@
+{
+  "cargo_lock_sha256": "6c8ae968490880332716023c77acd32938b4d0f3e90f1adb0f4e5b455d112d4f",
+  "date": "2026-12-27",
+  "identical_boots_per_archive": 2,
+  "matching_preview_16_archives": 2,
+  "preview_14_with_new_setup": {
+    "archive_sha256": "783db84490557b535e044760ee9a1d06381ab479ae61dd2491f0219f39bc790b",
+    "checks": [
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "bridge",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "bridge",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "client",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "client",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "keygen",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "keygen",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "publish",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "setup",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "setup",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "wizard",
+        "empty": true,
+        "exit": 1,
+        "matched": true,
+        "name": "setup",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "candidate",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "candidate",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "wizard",
+        "empty": true,
+        "exit": 1,
+        "matched": true,
+        "name": "candidate",
+        "ok": true,
+        "plain": true
+      }
+    ],
+    "cpio_sha256": "8f35e6ffecdd96d9ac69b11cc7a2ad86042cc22eaab45f8c67d069501b869a7e",
+    "disks": false,
+    "expected_version": "0.2.0-alpha.3",
+    "guest": "Alpine 3.23.8 virt x86_64",
+    "inputs_sha256": {
+      "alpine.tar.gz": "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676",
+      "boot/vmlinuz-virt": "0c41150f2c75a1edf0456ffeb54880837fd9cba86cbf3a351c4a1c94b6ab7978",
+      "qemu/qemu-system-x86_64.exe": "c685be563d0e139596a8aa9ddb6be7236e205ab104b89a69a7798d1b319d11bc"
+    },
+    "kernel": "6.18.60-0-virt",
+    "network": false,
+    "ok": true,
+    "programs_sha256": {
+      "bin/mirage-bridge": "86d7827efb06f21d4c2898c326670045d295f5ac726b690d114996171dc41e82",
+      "bin/mirage-client": "4b485a4dca96641189354dd7240ea98ed3767bd14a041070f23be2b6b76f119b",
+      "bin/mirage-keygen": "bf857d95323dc02a0102707ebe8f319132a775828c92f8f49971b737f122ceac",
+      "bin/mirage-publish": "8c8488c45cdc06502ddabc57be638b311f5fa775dcd17069e5e91de23158c473",
+      "bin/mirage-setup": "bc0d616d5070c82b3db9ada00604698c5a91813b9863dbf7b5140d566390d04c",
+      "candidate/mirage-setup": "32a27235c9c3a29382833403f0fa9eecfb46ec162e8ee76facd56cef45e49e3b"
+    },
+    "qemu": "11.2.0 Windows TCG",
+    "qemu_exit": 0,
+    "schema_version": 1
+  },
+  "preview_16": {
+    "archive_sha256": "9c0495062118059da7925895f1849c85e7e694b47793342a13b392d3196326a5",
+    "checks": [
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "bridge",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "bridge",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "client",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "client",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "keygen",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "keygen",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "publish",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "help",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "setup",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "version",
+        "empty": true,
+        "exit": 0,
+        "matched": true,
+        "name": "setup",
+        "ok": true,
+        "plain": true
+      },
+      {
+        "check": "wizard",
+        "empty": true,
+        "exit": 1,
+        "matched": true,
+        "name": "setup",
+        "ok": true,
+        "plain": true
+      }
+    ],
+    "cpio_sha256": "24b9b61dfc902a2f78fd383e6f6570366288fe68569a7fa4da50f79a3dc17499",
+    "disks": false,
+    "expected_version": "0.2.0-alpha.3",
+    "guest": "Alpine 3.23.8 virt x86_64",
+    "inputs_sha256": {
+      "alpine.tar.gz": "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676",
+      "boot/vmlinuz-virt": "0c41150f2c75a1edf0456ffeb54880837fd9cba86cbf3a351c4a1c94b6ab7978",
+      "qemu/qemu-system-x86_64.exe": "c685be563d0e139596a8aa9ddb6be7236e205ab104b89a69a7798d1b319d11bc"
+    },
+    "kernel": "6.18.60-0-virt",
+    "network": false,
+    "ok": true,
+    "programs_sha256": {
+      "bin/mirage-bridge": "86d7827efb06f21d4c2898c326670045d295f5ac726b690d114996171dc41e82",
+      "bin/mirage-client": "4b485a4dca96641189354dd7240ea98ed3767bd14a041070f23be2b6b76f119b",
+      "bin/mirage-keygen": "bf857d95323dc02a0102707ebe8f319132a775828c92f8f49971b737f122ceac",
+      "bin/mirage-publish": "8c8488c45cdc06502ddabc57be638b311f5fa775dcd17069e5e91de23158c473",
+      "bin/mirage-setup": "32a27235c9c3a29382833403f0fa9eecfb46ec162e8ee76facd56cef45e49e3b"
+    },
+    "qemu": "11.2.0 Windows TCG",
+    "qemu_exit": 0,
+    "schema_version": 1
+  },
+  "preview_16_setup": {
+    "executable_entry": true,
+    "format": "ELF64",
+    "interpreter": false,
+    "local_path_markers": false,
+    "machine": "x86_64",
+    "needed_libraries": false,
+    "sha256": "32a27235c9c3a29382833403f0fa9eecfb46ec162e8ee76facd56cef45e49e3b",
+    "size": 1183168
+  },
+  "runner_sha256": "dfc85e2793d0de01e9c121a2e767142fd28a367fefc7abdf759a539a2d1e7931",
+  "schema_version": 1,
+  "source_setup_sha256": "e3395809dd89eccbae2a0411f06c2a157a2a056f0528c7567f2bd476741ec0e0"
+}

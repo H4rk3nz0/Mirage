@@ -25,7 +25,7 @@ podman build -t "$IMG" "$WORK/build" >/dev/null || { echo "image build failed"; 
 
 say "2. keygen a TWO-carrier pair (ss2022 + vless)"
 "$ROOT/target/release/mirage-keygen" --bridge-endpoint "$BRIDGE_IP:8443" --ss2022 --vless \
-  --write-bridge-config "$WORK/cfg/bridge.json" --write-client-config "$WORK/cfg/client.json" >/dev/null
+  --force --write-bridge-config "$WORK/cfg/bridge.json" --write-client-config "$WORK/cfg/client.json" >/dev/null
 sed -i 's/"allow_private_network_targets": false/"allow_private_network_targets": true/' "$WORK/cfg/bridge.json"
 
 say "3. Cripple ss2022 on the BRIDGE (simulate that carrier being blocked)"
@@ -47,7 +47,7 @@ podman run -d --name mirage-dest --network "$NET" --ip "$DEST_IP" "$IMG" sh -c \
   'printf "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nMIRAGE_E2E_OK" > /resp; exec socat TCP-LISTEN:80,reuseaddr,fork EXEC:"cat /resp"' >/dev/null
 podman run -d --name mirage-bridge --network "$NET" --ip "$BRIDGE_IP" -v "$WORK/cfg/bridge.json:/bridge.json:ro,Z" "$IMG" mirage-bridge /bridge.json >/dev/null
 podman run -d --name mirage-client --network "$NET" --ip "$CLIENT_IP" -v "$WORK/cfg/client.json:/client.json:ro,Z" "$IMG" mirage-client /client.json --management-bind 127.0.0.1:19443 >/dev/null
-for i in $(seq 1 20); do podman exec mirage-bridge sh -c "ss -ltn 2>/dev/null | grep -q ':8443'" && break; sleep 0.5; done
+for _ in {1..20}; do podman exec mirage-bridge sh -c "ss -ltn 2>/dev/null | grep -q ':8443'" && break; sleep 0.5; done
 sleep 2
 
 say "5. Drive a few requests (each must succeed via failover to vless)"

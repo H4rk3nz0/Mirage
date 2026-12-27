@@ -27,7 +27,7 @@
 //! `K_session_*` (see `mirage_session::handshake::SessionKeys`).
 //! Nonce per cell = `IV XOR (direction (1 B) || epoch_low24 (3 B BE) ||
 //! seq (8 B BE))` - exactly 12 bytes. The FULL 64-bit `seq` is preserved
-//! (truncating it once caused per-cell nonce reuse - see [`nonce`]); the
+//! (truncating it once caused per-cell nonce reuse - see `nonce`); the
 //! epoch is packed in 24 bits and bounded by [`ONION_MAX_EPOCH`] so the
 //! truncation is lossless. The full 32-bit epoch + direction are also
 //! bound into the AAD, and the cell keys are namespaced by a circuit-cell
@@ -70,7 +70,7 @@ use mirage_crypto::zeroize::{Zeroize, ZeroizeOnDrop};
 use thiserror::Error;
 
 /// Maximum representable epoch. The per-cell nonce packs only the LOW 24
-/// bits of the epoch (see [`nonce`]); enforcing `epoch < 2^24` at the
+/// bits of the epoch (see `nonce`); enforcing `epoch < 2^24` at the
 /// seal/open boundary makes that truncation provably lossless, so two
 /// distinct epochs can never collide into one nonce under one key. Epoch
 /// advances only on rekey (never per-cell), so 2^24 rekeys is unreachable
@@ -236,7 +236,7 @@ pub fn onion_seal(
 }
 
 /// Peel N onion layers from `ciphertext`, in `layers[0] -> layers[N-1]`
-/// order - i.e., layers[0] is peeled first (it's the outermost wrap
+/// order - i.e., `layers[0]` is peeled first (it's the outermost wrap
 /// applied by [`onion_seal`]). Returns the unwrapped plaintext.
 ///
 /// Used in two ways:

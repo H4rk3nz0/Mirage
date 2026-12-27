@@ -18,7 +18,7 @@
 //!   provided by the Mirage Noise-XX handshake that runs inside the stream.
 //! - Knock (pre-auth filter, NOT authentication): before handing the stream to
 //!   the Noise layer, the client sends a 32-byte knock token (see
-//!   [`derive_knock_token`]). Enumeration resistance (finding #9) holds ONLY
+//!   `derive_knock_token`). Enumeration resistance (finding #9) holds ONLY
 //!   when the knock is bound to a genuinely-secret `obfs_key` - a per-bridge
 //!   secret delivered in the authenticated invite (`INVITE_EXT_QUIC_OBFS_SECRET`,
 //!   absent from the public announcement) or a config `quic_obfs_password`. The
@@ -73,7 +73,7 @@ pub const HYSTERIA2_CAPABILITY_BIT: u32 = 1 << 8;
 ///
 /// This matters ONLY in plain-QUIC mode (`obfs_key == None`), where the quinn
 /// Initial fingerprint (quinn != Chrome; the param set/order + GREASE need the
-/// quinn-proto fork, see [`apply_chrome_transport_params`]) and this h3-impostor
+/// quinn-proto fork, see `apply_chrome_transport_params`) and this h3-impostor
 /// shape are exposed on the wire. Obfs is ON BY DEFAULT (the client and bridge
 /// set `obfs_key` by the precedence `quic_obfs_password`, then the invite secret
 /// `INVITE_EXT_QUIC_OBFS_SECRET`, then a pubkey default); with obfs on, the
@@ -1098,8 +1098,10 @@ mod tests {
             quic_wu_evasion: true,
         };
 
-        // Channel to signal when the server has written the echo.
-        let (server_ready_tx, server_ready_rx) = tokio::sync::oneshot::channel::<()>();
+        // Keep the test endpoint alive until the client verifies the echo.
+        // Waiting for idle with both streams still alive costs the full
+        // connection timeout on every successful run.
+        let (verified, received) = tokio::sync::oneshot::channel::<()>();
 
         let server_task = tokio::spawn(async move {
             let (mut stream, ep) = hysteria2_server_accept(&server_config, addr, deadline)
@@ -1110,11 +1112,8 @@ mod tests {
             stream.read_exact(&mut buf).await.expect("server read");
             stream.write_all(&buf).await.expect("server write");
             stream.flush().await.expect("server flush");
-            // Signal client it can read, then keep the endpoint alive while
-            // the client reads the response (dropping ep kills the connection).
-            let _ = server_ready_tx.send(());
-            // Wait for the QUIC connection to drain naturally.
-            ep.wait_idle().await;
+            received.await.expect("client did not verify the response");
+            drop(ep);
         });
 
         // Give the server a moment to bind.
@@ -1129,16 +1128,15 @@ mod tests {
             .expect("client write");
         client_stream.flush().await.expect("client flush");
 
-        // Wait for the server to write before reading.
-        let _ = server_ready_rx.await;
-
         let mut response = [0u8; 5];
-        client_stream
-            .read_exact(&mut response)
+        tokio::time::timeout(deadline, client_stream.read_exact(&mut response))
             .await
+            .expect("echo deadline")
             .expect("client read");
         assert_eq!(&response, b"hello");
-
+        verified
+            .send(())
+            .expect("server exited before verification");
         server_task.await.expect("server task");
     }
 

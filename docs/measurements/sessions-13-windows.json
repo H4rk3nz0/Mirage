@@ -1,0 +1,64 @@
+{
+  "checker_sha256": "51748859817ab59b2d4fdf8840c66b2aab1ce9508c0953077d0c6a715f5531f6",
+  "date": "2026-12-27",
+  "fixture_sha256": "c227fcbe0e4ab6c7874cdee99fa4247012d528a80e01bdd375a1eb515aed7b5e",
+  "identical_runs": 2,
+  "lock_sha256": "dbde0d7afe033d72679b24c5a5a34a2ad667e0bcf0f2b5bd24367a5971da8fc9",
+  "previous_source_sha256": "8cf04b42927c93dc3a20f0f9ee4406136bb6fed1b67134875caa68ff337390a7",
+  "profile": "release",
+  "schema_version": 1,
+  "scope": "session-example-only",
+  "sessions": {
+    "builds": [
+      {
+        "binary_sha256": "b5600a2ef8170e9f9ff248eceb1e4a8f9fd303bd5d50e28d9da8ea0043628059",
+        "version": "0.1.8-alpha.1",
+        "wire_version": 1
+      },
+      {
+        "binary_sha256": "412fc96b05a8c485af31b2afaaf7219bf7dd768720f78a893c752613b8741e7a",
+        "version": "0.2.0-alpha.3",
+        "wire_version": 1
+      }
+    ],
+    "checks": [
+      {
+        "initiator": 1,
+        "initiator_exit": 0,
+        "responder": 2,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "legacy"
+      },
+      {
+        "initiator": 1,
+        "initiator_exit": 0,
+        "responder": 2,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "fs"
+      },
+      {
+        "initiator": 2,
+        "initiator_exit": 0,
+        "responder": 1,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "legacy"
+      },
+      {
+        "initiator": 2,
+        "initiator_exit": 0,
+        "responder": 1,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "fs"
+      }
+    ],
+    "schema_version": 1,
+    "status": "ok"
+  },
+  "source_sha256": "cafe27271650bad153b84b15c6abe994bccdaac1fc1e054598e49023862de280",
+  "target": "x86_64-pc-windows-msvc",
+  "windows_build": 29648
+}

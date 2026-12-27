@@ -1,0 +1,217 @@
+{
+  "candidate_base": {
+    "archive_sha256": "2edbe1ec06a365737d594c7a409760b00f9a3e1c722ac78ac550bf73be638b75",
+    "cli_sha256": {
+      "bridge": "f1dafbb6d7fd163e521946db08cc59601c89a6d41b389939cbb0bf5f60c49d9b",
+      "client": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63"
+    },
+    "lock_sha256": "456750c80176553ced30a778ac2ec2d3644484963acc64ce48d14395e352a609",
+    "rustc": "1.87.0"
+  },
+  "candidate_bundle_sha256": "27215086bfd1d173d8ec617d432193818c7ce1e63f8dca71c85d678294b3592a",
+  "cli": {
+    "checks": [
+      {
+        "build": "previous",
+        "case": "version",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "client",
+        "status": "ok"
+      },
+      {
+        "build": "previous",
+        "case": "version",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "previous",
+        "case": "version",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "keygen",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "version",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "client",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "version",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "previous",
+        "case": "generate",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "keygen",
+        "status": "ok"
+      },
+      {
+        "build": "previous",
+        "case": "malformed",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "client",
+        "status": "ok"
+      },
+      {
+        "build": "previous",
+        "case": "malformed",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "previous",
+        "case": "trailing_option",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "malformed",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "client",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "malformed",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "trailing_option",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "management_bind",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "client",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "admin_default",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "admin_explicit",
+        "expected_exit": 0,
+        "observed_exit": 0,
+        "role": "bridge",
+        "status": "ok"
+      },
+      {
+        "build": "current",
+        "case": "valid_file_trailing_option",
+        "expected_exit": 2,
+        "observed_exit": 2,
+        "role": "bridge",
+        "status": "ok"
+      }
+    ],
+    "inputs_unchanged": true,
+    "ok": true,
+    "schema_version": 1,
+    "versions": {
+      "current": "0.2.0-alpha.3",
+      "previous": "0.1.8-alpha.1"
+    }
+  },
+  "consistent_repeats": 5,
+  "date": "2026-12-27",
+  "fixture_sha256": "c227fcbe0e4ab6c7874cdee99fa4247012d528a80e01bdd375a1eb515aed7b5e",
+  "host": "x86_64-pc-windows-msvc",
+  "previous": {
+    "archive_sha256": "8cf04b42927c93dc3a20f0f9ee4406136bb6fed1b67134875caa68ff337390a7",
+    "cli_sha256": {
+      "bridge": "fe7761ecd05d29ecac3c20bba54f00527e624e76ee38f49943defa11192ddad7",
+      "client": "68fa09a5b7f5b106ab7fd27187a7575e72721b71ae0b1a2d2f851cba53568765",
+      "keygen": "38850743fdfec75d68839f0d4a6c06a6e3fbda19f79314453d3e33377e101dbc"
+    },
+    "lock_sha256": "a69ec2fc64501d0bf0a27c2b46a79c5d5db6b665055bfa653bd4e69811028eca",
+    "rustc": "1.86.0"
+  },
+  "schema_version": 1,
+  "sessions": {
+    "builds": [
+      {
+        "binary_sha256": "b5600a2ef8170e9f9ff248eceb1e4a8f9fd303bd5d50e28d9da8ea0043628059",
+        "version": "0.1.8-alpha.1",
+        "wire_version": 1
+      },
+      {
+        "binary_sha256": "014607463e0dff6a135a84cfa374323b30e28a8a8ea20ba185d3b877abf7e3e2",
+        "version": "0.2.0-alpha.3",
+        "wire_version": 1
+      }
+    ],
+    "checks": [
+      {
+        "initiator": 1,
+        "initiator_exit": 0,
+        "responder": 2,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "legacy"
+      },
+      {
+        "initiator": 1,
+        "initiator_exit": 0,
+        "responder": 2,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "fs"
+      },
+      {
+        "initiator": 2,
+        "initiator_exit": 0,
+        "responder": 1,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "legacy"
+      },
+      {
+        "initiator": 2,
+        "initiator_exit": 0,
+        "responder": 1,
+        "responder_exit": 0,
+        "status": "ok",
+        "token": "fs"
+      }
+    ],
+    "schema_version": 1,
+    "status": "ok"
+  },
+  "windows_build": 29648
+}

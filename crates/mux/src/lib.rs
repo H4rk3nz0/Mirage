@@ -31,7 +31,7 @@
 //! - `stream_id`: u32 BE; each side allocates from a separate
 //!   namespace (initiator: even IDs; responder: odd IDs) to avoid
 //!   collisions on simultaneous BEGIN.
-//! - `cmd`: one of [`MuxCmd::*`]. See §3.
+//! - `cmd`: one of [`MuxCmd`]. See §3.
 //! - `body`: command-specific.
 //!
 //! # Commands
@@ -73,6 +73,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod accounting;
 pub mod conn;
 pub mod frame;
 pub mod policy;
@@ -80,7 +81,8 @@ pub mod state;
 pub mod stream;
 pub mod target;
 
-pub use conn::{IncomingStream, MuxAcceptor, MuxConnError, MuxConnection, MuxStream};
+pub use accounting::ByteUsage;
+pub use conn::{IncomingStream, MuxAcceptor, MuxConnError, MuxConnection, MuxStream, QueueUsage};
 
 /// One-byte session-type tag the client sends as the FIRST plaintext byte over
 /// an authenticated Mirage session, telling the bridge how to interpret the

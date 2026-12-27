@@ -16,7 +16,7 @@
 //!    hs_msg2        [hs_msg2_len]         Mirage session msg2 (1189 B fixed in v0.1)
 //! ```
 //!
-//! The endpoint encoding mirrors [`mirage_discovery::wire::Endpoint`]
+//! The endpoint encoding mirrors `mirage_discovery::wire::Endpoint`
 //! exactly so circuit code can re-use the discovery wire form. We
 //! re-encode here rather than depending on `mirage-discovery` to
 //! keep the circuit crate's dep graph small (circuit doesn't need
@@ -25,7 +25,7 @@
 use thiserror::Error;
 
 /// Endpoint kinds recognized in EXTEND bodies. Matches
-/// [`mirage_discovery::wire::EndpointKind`] but enumerated locally
+/// `mirage_discovery::wire::EndpointKind` but enumerated locally
 /// to avoid a discovery-crate dep at this layer.
 ///
 /// `Domain` (kind `0x03`) is intentionally NOT supported here:
@@ -181,7 +181,7 @@ pub struct ExtendBody {
 }
 
 impl ExtendBody {
-    /// Encode to bytes suitable for placing in a [`Cell`]'s body.
+    /// Encode to bytes suitable for placing in a [`crate::cell::Cell`]'s body.
     /// **Will fail with [`ExtendError::TooLarge`] if the encoded
     /// body exceeds the cell-payload cap** - for `hs_msg1` >
     /// ~975 B (typical Mirage handshake `msg_1` = 1221 B), use

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Full DNS-tunnel (dnstt-style) transport for Mirage: carries the Mirage session over a real DNS covert channel (base32 query names upstream, TXT records downstream, with a reliable ARQ layer + polling), so it works where only DNS/port 53 is permitted."
+description = "DNS tunnel transport for Mirage"
 
 [dependencies]
 mirage-common = { workspace = true }

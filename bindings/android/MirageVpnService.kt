@@ -8,11 +8,9 @@ import android.util.Log
 /**
  * Reference Android [VpnService] that runs a Mirage tunnel.
  *
- * This is a **skeleton** to build a real app on top of, not a finished app. It
- * shows the full lifecycle: stand up the TUN interface, hand its fd to the Rust
- * core, and tear it down. The app owns everything above this — UI, config
- * source, the foreground-service notification, and the always-on/kill-switch
- * toggles. Search for `TODO(app)` for the integration points.
+ * The service creates the TUN interface, passes its descriptor to Rust and
+ * closes it after the tunnel stops. The host app supplies the UI, configuration,
+ * foreground notification and always-on or kill-switch controls. See `TODO(app)`.
  *
  * Manifest requirements:
  * ```xml
@@ -34,8 +32,7 @@ class MirageVpnService : VpnService() {
     private var handle: Long = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // TODO(app): load the real client config (from your settings / an
-        // imported invite). This must be the same JSON the desktop client uses.
+        // TODO(app): supply desktop-compatible JSON from settings or an imported invite.
         val configJson = intent?.getStringExtra(EXTRA_CONFIG_JSON)
             ?: run {
                 Log.e(TAG, "no config provided; stopping")
@@ -57,9 +54,8 @@ class MirageVpnService : VpnService() {
     }
 
     private fun startTunnel(configJson: String) {
-        // Build the OS TUN interface. Mirage does the actual tunneling; here we
-        // only configure how the OS routes packets INTO the tunnel. A default
-        // route captures everything; exclude/allow specific apps as needed.
+        // Android routes packets into the TUN interface. Apply any per-app
+        // exclusions before calling establish().
         val builder = Builder()
             .setSession("Mirage")
             .setMtu(MTU)
@@ -73,8 +69,7 @@ class MirageVpnService : VpnService() {
             ?: throw IllegalStateException("VpnService.establish() returned null (permission not granted?)")
         tunInterface = pfd
 
-        // Hand the fd to Rust. close_on_drop is false on the native side, so we
-        // keep ownership of `pfd` and close it in stopTunnel().
+        // Rust borrows the descriptor (close_on_drop = false). stopTunnel closes it.
         handle = MirageVpn.nativeStart(configJson, pfd.fd, this)
         if (handle == 0L) {
             throw IllegalStateException("native start failed (see logcat tag \"mirage\")")

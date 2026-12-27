@@ -34,7 +34,7 @@ The pieces:
   ```
 - The **Android NDK** (r26+), and [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk):
   ```sh
-  cargo install cargo-ndk
+  cargo install cargo-ndk --locked --version 4.1.2
   # point cargo-ndk at your NDK
   export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/<version>
   ```
@@ -48,14 +48,16 @@ From the repo root, build all ABIs straight into an Android `jniLibs` tree:
 cargo ndk \
   -t arm64-v8a -t armeabi-v7a -t x86_64 \
   -o app/src/main/jniLibs \
-  build --release -p mirage-mobile-ffi
+  build --locked --release -p mirage-mobile-ffi
 ```
 
 This produces `app/src/main/jniLibs/<abi>/libmirage_mobile_ffi.so`. Gradle packs
 whatever is under `jniLibs/` into the APK/AAB automatically.
 
-CI builds the same artifacts on every tag - see
-[`.github/workflows/mobile.yml`](../.github/workflows/mobile.yml).
+The [mobile workflow](../.github/workflows/mobile.yml) builds all three ABIs on
+relevant pull requests. The [release workflow](../.github/workflows/release.yml)
+packages the libraries with the Kotlin bridge. Both check each library's ELF
+architecture and JNI exports.
 
 ## Wire it into the app
 
@@ -71,10 +73,10 @@ CI builds the same artifacts on every tag - see
 ### The `protect()` requirement (important)
 
 Every socket Mirage opens to reach a bridge must be excluded from the VPN via
-`VpnService.protect(fd)`, or the encrypted carrier packets get routed back into
-the tunnel - an infinite loop that breaks connectivity. The native layer calls
-back into your `VpnService` to do this automatically; you just pass `this` to
-`nativeStart` (the skeleton already does).
+`VpnService.protect(fd)`. Otherwise the encrypted carrier packets loop back
+into the tunnel and break connectivity. Pass `this` to `nativeStart` as the
+skeleton does. This lets the native layer call back into your `VpnService`
+to protect sockets automatically.
 
 **Carrier caveat:** the automatic `protect()` upcall currently covers the
 **TCP** carriers (Reality, WebSocket, meek, DoH, Shadowsocks-2022, obfs). The

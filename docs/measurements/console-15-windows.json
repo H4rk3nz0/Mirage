@@ -1,0 +1,80 @@
+{
+  "cmd": [
+    {
+      "aborted": true,
+      "banner": true,
+      "empty_directory": true,
+      "escape_visible": false,
+      "exit_code": 1,
+      "first_prompt": true,
+      "literal_palette": false,
+      "menu": true,
+      "ok": true,
+      "vt_after": true,
+      "vt_at_choice": false,
+      "vt_requested": false
+    },
+    {
+      "aborted": true,
+      "banner": true,
+      "empty_directory": true,
+      "escape_visible": false,
+      "exit_code": 1,
+      "first_prompt": true,
+      "literal_palette": false,
+      "menu": true,
+      "ok": true,
+      "vt_after": true,
+      "vt_at_choice": true,
+      "vt_requested": true
+    }
+  ],
+  "cmd_exit_only": [
+    {
+      "ok": true,
+      "vt_after": true,
+      "vt_requested": false
+    },
+    {
+      "ok": true,
+      "vt_after": true,
+      "vt_requested": true
+    }
+  ],
+  "date": "2026-12-27",
+  "direct": [
+    {
+      "aborted": true,
+      "banner": true,
+      "empty_directory": true,
+      "escape_visible": false,
+      "exit_code": 1,
+      "first_prompt": true,
+      "literal_palette": false,
+      "menu": true,
+      "ok": true,
+      "vt_after": false,
+      "vt_at_choice": false,
+      "vt_requested": false
+    },
+    {
+      "aborted": true,
+      "banner": true,
+      "empty_directory": true,
+      "escape_visible": false,
+      "exit_code": 1,
+      "first_prompt": true,
+      "literal_palette": false,
+      "menu": true,
+      "ok": true,
+      "vt_after": true,
+      "vt_at_choice": true,
+      "vt_requested": true
+    }
+  ],
+  "executable_sha256": "1745d49b9ce91a3c84ba090359865185105c436e2638f71aac41a693e9a960d3",
+  "identical_runs": 2,
+  "schema_version": 1,
+  "test_sha256": "5d01a845408c1510447e7d9b0803f4d24e0b37a46f4ebb1abc1bd20657a423f7",
+  "windows_build": 29648
+}

@@ -27,8 +27,7 @@
 //! 4. Hop-1's `HandshakeResponder::read_message_3` succeeds -
 //!    proving the responder reaches transport mode (which is the
 //!    invariant RT-O2 was violating before Phase 2G).
-//! 5. The client's derived hop-1 `HopKeys` match the responder's
-//!    derived `mlkem_ss + session_binding`.
+//! 5. The responder signals successful completion without exporting secrets.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -240,13 +239,13 @@ async fn forward_extend_to_hop1(
 /// Drive the hop-1 server side: act as a `HandshakeResponder` for
 /// the client's per-hop handshake. Reads `CMD_CREATE` -> produces
 /// `CMD_CREATED`. Reads `CMD_EXTEND_FINISH` -> completes the handshake
-/// and stores the derived keys in the returned channel.
+/// and signals completion through the channel.
 async fn run_hop1(
     mut link: TokioDuplex,
     keys: Arc<BridgeKeys>,
     operator_pk: [u8; 32],
     now_unix: u64,
-    keys_tx: tokio::sync::oneshot::Sender<([u8; 32], [u8; 32])>,
+    keys_tx: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut replay = ReplaySet::new(64);
     let mut verifier = TokenVerifier::new(&mut replay, now_unix);
@@ -266,10 +265,8 @@ async fn run_hop1(
     // hs_msg3 - raw bytes from hop-0's CMD_EXTEND_FINISH dispatch.
     let mut m3 = vec![0u8; MSG_3_LEN_WITH_TOKEN];
     link.read_exact(&mut m3).await?;
-    let session_keys = responder.read_message_3(&m3, &mut verifier)?;
-    keys_tx
-        .send((session_keys.mlkem_ss, session_keys.session_binding))
-        .map_err(|_| "keys_tx receiver dropped")?;
+    drop(responder.read_message_3(&m3, &mut verifier)?);
+    keys_tx.send(()).map_err(|_| "keys_tx receiver dropped")?;
     Ok(())
 }
 
@@ -356,19 +353,9 @@ async fn two_hop_extend_finish_completes_responder_handshake() {
     // Drop the client's connection so hop-0's loop can exit.
     drop(built);
 
-    // Hop-1 must have received msg_3 and derived the same keys
-    // the client derived. Compare.
-    let (hop1_mlkem_ss, hop1_session_binding) = keys_rx
-        .await
-        .expect("hop-1 task should have signalled completed handshake");
-
-    // The client's derived keys live inside the runtime's
-    // returned BuiltCircuit (hop-1's onion layer). We can't peek
-    // at them after dropping `built`, so we assert against the
-    // responder's keys directly: a successful read_message_3
-    // proves the handshake completed end-to-end. RT-O2 closed.
-    assert_eq!(hop1_mlkem_ss.len(), 32);
-    assert_eq!(hop1_session_binding.len(), 32);
+    // The responder signals successful authenticated completion without
+    // exporting the session secret through the test channel.
+    keys_rx.await.expect("hop-1 handshake did not complete");
 
     // Wait for the spawned tasks.
     let _ = hop0_task.await;

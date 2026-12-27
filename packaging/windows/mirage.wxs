@@ -7,7 +7,9 @@
            Manufacturer="Mirage" UpgradeCode="77664ED8-DDA2-49B7-9907-57EFA7D03828">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
              Description="Mirage anti-censorship client" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Mirage is already installed." />
+    <!-- Keep removal of the old version inside the rollback transaction. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Mirage is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="MirageIcon" SourceFile="icon.ico" />
@@ -32,7 +34,7 @@
           <Shortcut Id="MirageShortcut" Name="Mirage"
                     Target="[INSTALLFOLDER]mirage-client-gui.exe"
                     WorkingDirectory="INSTALLFOLDER" Icon="MirageIcon" />
-          <RemoveFolder Id="CleanupShortcut" On="uninstall" />
+          <!-- Windows Installer owns the shortcut, not the shared Programs folder. -->
           <RegistryValue Root="HKCU" Key="Software\Mirage" Name="installed"
                          Type="integer" Value="1" KeyPath="yes" />
         </Component>

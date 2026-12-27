@@ -4,7 +4,7 @@
 //!
 //! A bootstrap `CapabilityToken` is single-use: after it's consumed in
 //! one handshake it's recorded in the bridge's replay set and cannot
-//! be reused. A [`MasterInvite`] carries a bounded number (spec §6.1:
+//! be reused. A [`crate::invite::MasterInvite`] carries a bounded number (spec §6.1:
 //! 0..=16) of bootstrap tokens, so a long-lived `mirage-client`
 //! process runs out of handshake credentials after N reconnects and
 //! the user has to paste in a fresh invite.

@@ -13,7 +13,7 @@
 //! [`StreamDispatcher`] is the trait the bridge daemon
 //! implements; [`TcpStreamDispatcher`] is a reference impl that
 //! opens real TCP sockets. The trait shape mirrors
-//! [`crate::NextHopExecutor`] for symmetry - both are async,
+//! [`crate::session_task::NextHopExecutor`] for symmetry - both are async,
 //! both surface failures as `String` (the daemon logs + reaps
 //! the offending circuit; failures here MUST NOT tear down the
 //! whole session).

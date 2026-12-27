@@ -17,6 +17,7 @@ async-trait = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true }
 base64 = { workspace = true }
+serde_json = { workspace = true }
 # RT-CN-11 (sign_token_jittered): production-side CSPRNG for
 # expiry jitter. Previously dev-only.
 getrandom = "0.3"

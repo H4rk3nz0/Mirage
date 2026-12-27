@@ -108,7 +108,7 @@ impl Controller for Brutal {
 /// via `TransportConfig::congestion_controller_factory(Arc::new(BrutalConfig{..}))`.
 #[derive(Debug, Clone, Copy)]
 pub struct BrutalConfig {
-    /// Target rate in BITS per second (see [`Brutal::rate_bps`]).
+    /// Target rate in BITS per second (see `Brutal::rate_bps`).
     pub rate_bps: u64,
 }
 

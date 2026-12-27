@@ -375,7 +375,7 @@ impl CircuitBuilder {
 }
 
 /// On drop, log a warning if the builder is being torn down with
-/// hops still built and the caller forgot to call [`abort`] or
+/// hops still built and the caller forgot to call [`Self::abort`] or
 /// observe `Ready`. This does NOT emit `CMD_DESTROY` cells -
 /// emission requires async I/O which Drop can't perform - but it
 /// surfaces a developer error loudly enough that the integration

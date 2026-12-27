@@ -48,15 +48,15 @@
 //!
 //! # Threat model fit
 //!
-//! - **T1 (signature DPI):** [ok] - padding composes on top of an already-
+//! - **T1 (signature DPI):** `[ok]` - padding composes on top of an already-
 //!   camouflaged transport (Reality, Meek, WS, ...).
-//! - **T2 (active prober):** [ok] - the padding layer is fully transparent to
+//! - **T2 (active prober):** `[ok]` - the padding layer is fully transparent to
 //!   active probers; they see the underlying transport's behaviour.
-//! - **T3 (ML on MARGINAL flow shape):** [ok] - size bucketing defeats
+//! - **T3 (ML on MARGINAL flow shape):** `[ok]` - size bucketing defeats
 //!   length-histogram classifiers, timing jitter decorrelates the inter-gap
 //!   distribution, and chaff hides idle->burst transitions.
 //! - **T3' (website fingerprinting on the ORDERED trace, e.g. DF/Tik-Tok):**
-//!   [partial] - the default config leaves the bucket-sequence + direction
+//!   `[partial]` - the default config leaves the bucket-sequence + direction
 //!   sequence intact, so a WF CNN can still classify the destination on a
 //!   single isolated page-load. Two mitigations: (a) strict CBR mode
 //!   (`cbr_frame_bytes` + fixed cadence) makes the trace destination-
@@ -755,6 +755,26 @@ mod tests {
         // the task must complete without panicking.
         assert!(rx.recv().await.is_none(), "no payload should be delivered");
         handle.await.expect("reader task must not panic");
+    }
+
+    #[tokio::test]
+    async fn pad_reader_rejects_truncated_default_frame() {
+        // A complete record followed by a short one must deliver only the
+        // first payload, even when the cut is after the last payload byte.
+        let mut first = vec![1, 0, b'a'];
+        first.resize(bucket_size(1), 0);
+        let mut second = vec![1, 0, b'b'];
+        second.resize(bucket_size(1), 0);
+        for cut in [1, 2, 3, second.len() - 1] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let input = [&first[..], &second[..cut]].concat();
+            let reader = pad_reader_driver(std::io::Cursor::new(input), tx, None);
+            tokio::time::timeout(std::time::Duration::from_secs(2), reader)
+                .await
+                .expect("reader should finish at EOF");
+            assert_eq!(rx.recv().await, Some(vec![b'a']));
+            assert_eq!(rx.recv().await, None);
+        }
     }
 
     // 3. pad_multiple_messages

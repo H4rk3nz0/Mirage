@@ -601,20 +601,27 @@ mod tests {
         p
     }
 
-    // A minimal config that deserializes as a valid BridgeConfig, carrying one
-    // secret (reality_tls_signing_sk_hex) and one editable non-secret.
+    // A matching test identity lets the admin validation exercise the same
+    // key checks used at startup.
     fn valid_config(rate: u64, secret: &str) -> String {
-        format!(
-            r#"{{
-              "bind": "127.0.0.1:9000",
-              "bridge_x25519_sk_hex": "{k}",
-              "bridge_ed25519_pk_hex": "{k}",
-              "operator_ed25519_pk_hex": "{k}",
-              "reality_tls_signing_sk_hex": "{secret}",
-              "hysteria2_send_rate_mbps": {rate}
-            }}"#,
-            k = "11".repeat(32),
-        )
+        use mirage_crypto::ed25519_dalek::SigningKey;
+        let public = |seed| {
+            hex::encode(
+                SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            )
+        };
+        serde_json::json!({
+            "bind": "127.0.0.1:9000",
+            "bridge_x25519_sk_hex": "11".repeat(32),
+            "bridge_ed25519_sk_hex": "22".repeat(32),
+            "bridge_ed25519_pk_hex": public(0x22),
+            "operator_ed25519_pk_hex": public(0x33),
+            "reality_tls_signing_sk_hex": secret,
+            "hysteria2_send_rate_mbps": rate
+        })
+        .to_string()
     }
 
     #[test]
@@ -722,14 +729,8 @@ mod tests {
 
         // Simulate the UI: it received the masked secret and a changed non-secret,
         // and POSTs the whole config back with the secret still masked.
-        let edited = serde_json::json!({
-            "bind": "127.0.0.1:9000",
-            "bridge_x25519_sk_hex": "11".repeat(32),
-            "bridge_ed25519_pk_hex": "11".repeat(32),
-            "operator_ed25519_pk_hex": "11".repeat(32),
-            "reality_tls_signing_sk_hex": SECRET_MASK,
-            "hysteria2_send_rate_mbps": 200
-        });
+        let mut edited = read_masked_config(path).unwrap()["config"].clone();
+        edited["hysteria2_send_rate_mbps"] = 200.into();
         write_config(path, edited.to_string().as_bytes()).unwrap();
 
         let on_disk: serde_json::Value =
@@ -738,6 +739,23 @@ mod tests {
         assert_eq!(on_disk["reality_tls_signing_sk_hex"], "SECRETKEY_ORIGINAL");
         assert_eq!(on_disk["hysteria2_send_rate_mbps"], 200);
         std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn write_rejects_an_identity_that_no_longer_matches_the_saved_seed() {
+        let original = valid_config(50, "masked");
+        let p = tmp_cfg(&original);
+        let path = p.to_str().unwrap();
+        let mut edited = read_masked_config(path).unwrap()["config"].clone();
+        assert!(edited["bridge_ed25519_sk_hex"] == SECRET_MASK);
+        edited["bridge_ed25519_pk_hex"] = edited["operator_ed25519_pk_hex"].clone();
+        let err = write_config(path, edited.to_string().as_bytes()).unwrap_err();
+        assert_eq!(
+            err,
+            "invalid config: bridge_ed25519_sk_hex does not match bridge_ed25519_pk_hex"
+        );
+        assert!(std::fs::read_to_string(&p).unwrap() == original);
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

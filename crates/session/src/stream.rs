@@ -29,16 +29,13 @@
 //!
 //! # Backpressure and cancellation safety
 //!
-//! Writes: fully buffered in memory. A large `write` allocates one
-//! temporary ciphertext per-frame and calls the underlying stream in
-//! a loop. Cancel-safe up to the granularity of a single frame: if
-//! the task is dropped mid-`poll_write`, at most a partial frame has
-//! been written to the underlying stream AND the framer's `seq`
-//! counter has advanced. The session is then desynced and MUST be
-//! dropped.
+//! Each write accepts at most one frame. A pending write has not accepted
+//! any new plaintext. After a successful write, some ciphertext may still
+//! be buffered. The next write, flush or shutdown resumes at the saved
+//! offset. Flush before waiting for a response from the peer.
 //!
 //! Reads: we buffer at most one incoming plaintext frame
-//! (up to [`MAX_FRAME_PLAINTEXT`] bytes) in [`SessionStream::rx_buf`].
+//! (up to [`MAX_FRAME_PLAINTEXT`] bytes) in the stream's receive buffer.
 //! Short reads drain from that buffer without re-entering the
 //! framer.
 //!
@@ -52,8 +49,8 @@
 //!   out of range, seq skew), the session MUST be dropped - no
 //!   recovery attempt, since any recovered state is adversary-
 //!   controlled.
-//! - **Partial-write cancellation**: see "Cancellation safety" above.
-//!   Well-behaved applications do not cancel mid-write.
+//! - **Write errors are terminal.** Once framing has advanced the
+//!   sequence counter, retrying the plaintext could duplicate a frame.
 
 use std::io;
 use std::pin::Pin;
@@ -62,16 +59,9 @@ use std::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::frames::{SessionFramer, MAX_FRAME_PLAINTEXT, MAX_OUTER_CT_LEN};
-
-/// Default time-ratchet interval (seconds): advance the session epoch once per
-/// hour of wall-clock, matching `mirage_spec::RATCHET_EPOCH_SECONDS`.
-const DEFAULT_RATCHET_SECS: u64 = 3600;
-
-/// Wire-level length prefix size (bytes). Matches the hard-coded
-/// constant in `frames.rs`; re-declared here because the framer's
-/// constant is private.
-const LEN_PREFIX_SIZE: usize = 2;
+use crate::frames::{
+    SessionFramer, LEN_PREFIX_SIZE, MAX_FRAME_PLAINTEXT, MAX_OUTER_CT_LEN, MIN_OUTER_CT_LEN,
+};
 
 /// Receive-path state machine.
 #[derive(Debug)]
@@ -91,17 +81,19 @@ enum RxState {
     },
     /// Plaintext frame ready; drain from `rx_buf` first.
     HavePlaintext,
+    /// Never resume parsing after truncation or a framing error.
+    Failed(io::ErrorKind),
 }
 
-/// Send-path state machine. We do NOT buffer writes across calls -
-/// each `poll_write` produces at most one frame. Mid-frame
-/// cancellation desyncs the session.
+/// At most one outgoing frame is buffered between polls.
 #[derive(Debug)]
 enum TxState {
     /// Idle: no frame in flight.
     Idle,
     /// Draining `buf[written..]` into the inner stream.
     Draining { buf: Vec<u8>, written: usize },
+    /// The underlying stream failed after the frame was constructed.
+    Failed(io::ErrorKind),
 }
 
 /// Byte-stream view over an active session.
@@ -140,7 +132,7 @@ impl<S> SessionStream<S> {
             rx_off: 0,
             tx_state: TxState::Idle,
             ratchet_start: Instant::now(),
-            ratchet_secs: DEFAULT_RATCHET_SECS,
+            ratchet_secs: mirage_spec::RATCHET_EPOCH_SECONDS,
         }
     }
 
@@ -187,6 +179,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         loop {
             // If we have buffered plaintext, drain it first.
             if let RxState::HavePlaintext = &self.rx_state {
@@ -217,6 +212,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
             let this = &mut *self;
             match &mut this.rx_state {
                 RxState::HavePlaintext => unreachable!("handled above"),
+                RxState::Failed(kind) => return Poll::Ready(Err((*kind).into())),
                 RxState::ReadingLength { got, buf: lbuf } => {
                     let mut tmp_buf = ReadBuf::new(&mut lbuf[*got..]);
                     match Pin::new(&mut this.inner).poll_read(cx, &mut tmp_buf) {
@@ -232,6 +228,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
                                 if *got == 0 {
                                     return Poll::Ready(Ok(()));
                                 }
+                                this.rx_state = RxState::Failed(io::ErrorKind::UnexpectedEof);
                                 return Poll::Ready(Err(io::Error::new(
                                     io::ErrorKind::UnexpectedEof,
                                     "truncated length prefix",
@@ -240,10 +237,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
                             *got += n;
                             if *got == LEN_PREFIX_SIZE {
                                 let claimed_len = u16::from_be_bytes([lbuf[0], lbuf[1]]) as usize;
-                                if claimed_len > MAX_OUTER_CT_LEN {
+                                if !(MIN_OUTER_CT_LEN..=MAX_OUTER_CT_LEN).contains(&claimed_len) {
+                                    this.rx_state = RxState::Failed(io::ErrorKind::InvalidData);
                                     return Poll::Ready(Err(io::Error::new(
                                         io::ErrorKind::InvalidData,
-                                        "claimed frame length exceeds max",
+                                        "claimed frame length outside allowed range",
                                     )));
                                 }
                                 let mut wire = Vec::with_capacity(LEN_PREFIX_SIZE + claimed_len);
@@ -267,6 +265,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
                         Poll::Ready(Ok(())) => {
                             let n = tmp_buf.filled().len();
                             if n == 0 {
+                                this.rx_state = RxState::Failed(io::ErrorKind::UnexpectedEof);
                                 return Poll::Ready(Err(io::Error::new(
                                     io::ErrorKind::UnexpectedEof,
                                     "truncated frame body",
@@ -283,10 +282,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
                                         this.rx_state = RxState::HavePlaintext;
                                     }
                                     Err(e) => {
-                                        // Desync. Report and leave the
-                                        // state machine in a poisoned
-                                        // state (next read will also
-                                        // fail on the zeroed prefix).
+                                        this.rx_state = RxState::Failed(io::ErrorKind::InvalidData);
                                         return Poll::Ready(Err(io::Error::new(
                                             io::ErrorKind::InvalidData,
                                             format!("frame decrypt failed: {e}"),
@@ -302,43 +298,48 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SessionStream<S> {
     }
 }
 
+impl<S: AsyncWrite + Unpin> SessionStream<S> {
+    fn poll_drain_frame(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            let (buf, written) = match &mut self.tx_state {
+                TxState::Idle => return Poll::Ready(Ok(())),
+                TxState::Failed(kind) => return Poll::Ready(Err((*kind).into())),
+                TxState::Draining { buf, written } => (buf, written),
+            };
+            let result =
+                std::task::ready!(Pin::new(&mut self.inner).poll_write(cx, &buf[*written..]));
+            let error = match result {
+                Ok(0) => io::Error::new(io::ErrorKind::WriteZero, "inner stream accepted 0 bytes"),
+                Ok(n) => {
+                    *written += n;
+                    if *written == buf.len() {
+                        self.tx_state = TxState::Idle;
+                    }
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    // Resume the same ciphertext on the next poll without spinning.
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                Err(e) => e,
+            };
+            self.tx_state = TxState::Failed(error.kind());
+            return Poll::Ready(Err(error));
+        }
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for SessionStream<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        // Drain any in-flight ciphertext before accepting new plaintext.
-        loop {
-            let this = &mut *self;
-            match &mut this.tx_state {
-                TxState::Idle => break,
-                TxState::Draining { buf: out, written } => {
-                    let remaining = &out[*written..];
-                    match Pin::new(&mut this.inner).poll_write(cx, remaining) {
-                        Poll::Pending => return Poll::Pending,
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Ready(Ok(0)) => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "inner stream accepted 0 bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            *written += n;
-                            if *written == out.len() {
-                                this.tx_state = TxState::Idle;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        std::task::ready!(self.poll_drain_frame(cx))?;
 
         // Time ratchet: advance the session epoch on wall-clock (elapsed)
         // boundaries before framing this frame. Driven here so it is
@@ -370,71 +371,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for SessionStream<S> {
             written: 0,
         };
 
-        // Make best-effort progress on the drain within this call so
-        // small writes complete in one poll cycle when the inner
-        // stream is ready.
-        loop {
-            let this = &mut *self;
-            match &mut this.tx_state {
-                TxState::Idle => return Poll::Ready(Ok(take)),
-                TxState::Draining { buf: out, written } => {
-                    let remaining = &out[*written..];
-                    match Pin::new(&mut this.inner).poll_write(cx, remaining) {
-                        Poll::Pending => {
-                            // Frame partially on the wire. The caller
-                            // still gets `Ready(Ok(take))` - we have
-                            // taken ownership of `take` bytes of their
-                            // plaintext and promise to flush them on
-                            // subsequent polls.
-                            return Poll::Ready(Ok(take));
-                        }
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Ready(Ok(0)) => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "inner stream accepted 0 bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            *written += n;
-                            if *written == out.len() {
-                                this.tx_state = TxState::Idle;
-                                return Poll::Ready(Ok(take));
-                            }
-                        }
-                    }
-                }
-            }
+        // A pending drain still owns this frame. Reporting Pending here
+        // would cause the caller to submit the same plaintext twice.
+        match self.poll_drain_frame(cx) {
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) | Poll::Pending => Poll::Ready(Ok(take)),
         }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        // Drain any in-flight frame first.
-        loop {
-            let this = &mut *self;
-            match &mut this.tx_state {
-                TxState::Idle => break,
-                TxState::Draining { buf: out, written } => {
-                    let remaining = &out[*written..];
-                    match Pin::new(&mut this.inner).poll_write(cx, remaining) {
-                        Poll::Pending => return Poll::Pending,
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Ready(Ok(0)) => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "inner stream accepted 0 bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            *written += n;
-                            if *written == out.len() {
-                                this.tx_state = TxState::Idle;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        std::task::ready!(self.poll_drain_frame(cx))?;
         Pin::new(&mut self.inner).poll_flush(cx)
     }
 
@@ -497,12 +443,12 @@ mod tests {
         let ik = SessionKeys {
             session_binding,
             transport: init_transport,
-            mlkem_ss,
+            mlkem_ss: mirage_crypto::hybrid_kem::MlKemSharedSecret::new(mlkem_ss),
         };
         let rk = SessionKeys {
             session_binding,
             transport: resp_transport,
-            mlkem_ss,
+            mlkem_ss: mirage_crypto::hybrid_kem::MlKemSharedSecret::new(mlkem_ss),
         };
         let initiator = SessionFramer::from_session_keys(ik, Role::Initiator).unwrap();
         let responder = SessionFramer::from_session_keys(rk, Role::Responder).unwrap();
@@ -637,25 +583,67 @@ mod tests {
         let err = bridge.read(&mut got).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
-        // Keep `fi` alive to suppress unused warnings (and to note that
-        // on the real wire the initiator's framer would still have
-        // advanced its seq counter, desyncing the session - documented
-        // in the module doc).
-        let _ = fi.current_epoch();
+        // A subsequent read must report the same terminal condition.
+        let err = bridge.read(&mut got).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn empty_read_does_not_wait_for_the_peer() {
+        let (_, fr) = paired_framers();
+        let (_peer, inner) = tokio::io::duplex(1);
+        let mut bridge = SessionStream::new(fr, inner);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut buf = ReadBuf::new(&mut []);
+        assert!(matches!(
+            Pin::new(&mut bridge).poll_read(&mut cx, &mut buf),
+            Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[tokio::test]
+    async fn impossible_lengths_fail_on_the_prefix_alone() {
+        for size in [0, MIN_OUTER_CT_LEN - 1, MAX_OUTER_CT_LEN + 1] {
+            let (mut peer, inner) = tokio::io::duplex(2);
+            peer.write_all(&(size as u16).to_be_bytes()).await.unwrap();
+            let mut bridge = SessionStream::new(paired_framers().1, inner);
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            for _ in 0..2 {
+                let mut bytes = [0u8; 1];
+                let mut buf = ReadBuf::new(&mut bytes);
+                assert!(matches!(
+                    Pin::new(&mut bridge).poll_read(&mut cx, &mut buf),
+                    Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::InvalidData
+                ));
+            }
+        }
     }
 
     #[tokio::test]
     async fn peer_truncation_is_unexpected_eof() {
+        for prefix_only in [true, false] {
+            let (mut fi, fr) = paired_framers();
+            let wire = fi.send(b"payload").unwrap();
+            let end = if prefix_only { 1 } else { wire.len() - 1 };
+            let mut bridge = SessionStream::new(fr, std::io::Cursor::new(wire[..end].to_vec()));
+            for _ in 0..2 {
+                let err = bridge.read(&mut [0; 1]).await.unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_close_between_frames_is_clean_eof() {
         let (fi, fr) = paired_framers();
         let (a, b) = tokio::io::duplex(1024);
         let mut client = SessionStream::new(fi, a);
         let mut bridge = SessionStream::new(fr, b);
 
-        // Write a frame, but hold only half the bytes on the wire.
+        // Write one complete frame and close before the next prefix.
         let payload = vec![0u8; 64];
         client.write_all(&payload).await.unwrap();
         client.flush().await.unwrap();
-        // Drop the client mid-session.
         drop(client);
 
         let mut got = vec![0u8; payload.len()];
@@ -682,6 +670,56 @@ mod tests {
             bridge.read_exact(&mut one).await.unwrap();
             assert_eq!(one, [i]);
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_pending_write_never_commits_its_plaintext() {
+        let (fi, fr) = paired_framers();
+        let (a, b) = tokio::io::duplex(1);
+        let mut client = SessionStream::new(fi, a);
+        let mut bridge = SessionStream::new(fr, b);
+        client.write_all(b"first").await.unwrap();
+        // The single-byte pipe is full. Poll once and discard the second write.
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut client)
+            .poll_write(&mut cx, b"discard")
+            .is_pending());
+        assert!(matches!(
+            Pin::new(&mut client).poll_write(&mut cx, b""),
+            Poll::Ready(Ok(0))
+        ));
+        let send = async {
+            client.write_all(b"last").await?;
+            client.shutdown().await
+        };
+        let mut received = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::try_join!(send, bridge.read_to_end(&mut received))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(received, b"firstlast");
+    }
+
+    #[tokio::test]
+    async fn failed_frame_is_never_sent_on_a_later_retry() {
+        let (fi, _) = paired_framers();
+        let mut bytes = [0u8; 1];
+        let mut client = SessionStream::new(fi, std::io::Cursor::new(bytes.as_mut_slice()));
+        let error = client.write(b"first").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        // Reset the sink so another write would succeed if the frame were retried.
+        client.inner.set_position(0);
+        assert_eq!(
+            client.flush().await.unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert_eq!(
+            client.write(b"retry").await.unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert_eq!(client.inner().position(), 0);
     }
 
     #[tokio::test]

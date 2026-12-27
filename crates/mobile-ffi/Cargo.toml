@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Mobile FFI for Mirage: embeds the mirage-client core behind a JNI surface (Android) and a C ABI (iOS), driving the VPN off an OS-provided TUN device."
+description = "Android JNI and iOS C bindings for the Mirage client"
 publish = false
 
 [lib]
@@ -24,7 +24,5 @@ tracing-subscriber = { workspace = true }
 # off-device), which lets CI validate it without an emulator.
 jni = "0.21"
 
-# This crate MUST use `unsafe` (JNI, raw C pointers), so it does NOT inherit the
-# workspace `unsafe_code = "forbid"` lint. It sets `#![deny(unsafe_code)]` at the
-# crate root instead (see src/lib.rs), and every unsafe block is narrowly scoped
-# and documented - matching the pattern used by mirage-client-gui.
+# The crate denies unsafe code by default and allows it locally for JNI
+# and C pointers. The workspace forbid lint would prevent those exceptions.

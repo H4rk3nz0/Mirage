@@ -82,8 +82,8 @@
 //!
 //! # Threat model fit
 //!
-//! - **T1 (signature DPI):** [ok] - traffic looks like HTTPS POSTs to a CDN.
-//! - **T2 (active prober):** [ok] - `bridge_static_pk` is required to
+//! - **T1 (signature DPI):** `[ok]` - traffic looks like HTTPS POSTs to a CDN.
+//! - **T2 (active prober):** `[ok]` - `bridge_static_pk` is required to
 //!   forge a valid MAC; the timestamp check prevents replay.
 //! - **T3 (ML on flow shape):** partial - the polling cadence has a
 //!   distinctive request/response rhythm; compose with jitter for
@@ -278,7 +278,7 @@ impl ClientTransport for MeekClientTransport {
 
 /// Duplex byte-stream abstraction for the Meek transport (client side).
 ///
-/// Backed by a background [`meek_client_driver`] task that owns the TCP
+/// Backed by a background `meek_client_driver` task that owns the TCP
 /// socket and handles the HTTP polling loop. The session layer interacts
 /// with this struct via [`AsyncRead`] / [`AsyncWrite`] and the driver
 /// handles all HTTP framing.
@@ -452,7 +452,7 @@ impl AsyncWrite for MeekClientStream {
 /// Duplex byte-stream abstraction for the Meek transport (bridge side).
 ///
 /// Returned by [`meek_bridge_serve`]. Backed by a background
-/// [`meek_bridge_driver`] task that drives the HTTP polling loop on the
+/// `meek_bridge_driver` task that drives the HTTP polling loop on the
 /// accepted TCP connection. The session layer (Noise handshake + SOCKS5)
 /// reads from and writes to this struct as if it were a plain TCP stream.
 pub struct MeekServerStream {
@@ -1753,7 +1753,7 @@ impl MeekServerSession {
     /// Push bytes received from the client (POST body, after stripping any
     /// auth prefix) into the inbound buffer.
     ///
-    /// Returns `Err` if the buffer would exceed [`MEEK_MAX_SESSION_BUFFER`].
+    /// Returns `Err` if the buffer would exceed `MEEK_MAX_SESSION_BUFFER`.
     pub fn push_inbound(&mut self, data: &[u8]) -> Result<(), TransportError> {
         if self.inbound_len + data.len() > MEEK_MAX_SESSION_BUFFER {
             return Err(TransportError::Wire("meek inbound buffer overflow"));
@@ -1776,7 +1776,7 @@ impl MeekServerSession {
     /// Push bytes produced by the session layer into the outbound buffer
     /// (to be delivered to the client on the next poll response).
     ///
-    /// Returns `Err` if the buffer would exceed [`MEEK_MAX_SESSION_BUFFER`].
+    /// Returns `Err` if the buffer would exceed `MEEK_MAX_SESSION_BUFFER`.
     pub fn push_outbound(&mut self, data: &[u8]) -> Result<(), TransportError> {
         if self.outbound_len + data.len() > MEEK_MAX_SESSION_BUFFER {
             return Err(TransportError::Wire("meek outbound buffer overflow"));
@@ -1859,7 +1859,7 @@ impl AsyncWrite for MeekServerSession {
 ///
 /// Reads the HTTP request line and headers, extracts the `sid` session cookie
 /// (32-byte session ID), reads the POST body (max
-/// [`MEEK_MAX_REQUEST_BODY`] bytes), validates the 72-byte auth frame
+/// `MEEK_MAX_REQUEST_BODY` bytes), validates the 72-byte auth frame
 /// prefix, and returns a [`MeekServerSession`] populated with any body
 /// bytes that follow the auth frame.
 pub async fn meek_server_auth<S>(
@@ -2174,7 +2174,7 @@ pub fn meek_auth_mac(
 /// Verify a Meek auth frame (constant-time MAC check + timestamp window).
 ///
 /// Returns `true` only when the MAC matches and the timestamp is within
-/// +/-[`MEEK_TIMESTAMP_SKEW_SECS`] seconds of the current wall clock.
+/// +/-`MEEK_TIMESTAMP_SKEW_SECS` seconds of the current wall clock.
 #[must_use = "dropping the auth result silently accepts an unauthenticated client"]
 pub fn meek_auth_verify(bridge_static_pk: &[u8; 32], frame: &[u8; MEEK_AUTH_FRAME_LEN]) -> bool {
     let nonce: &[u8; 32] = frame[0..32].try_into().expect("nonce slice");
@@ -2399,15 +2399,8 @@ mod tests {
         );
     }
 
-    /// A PACED meek pair must still carry data both ways.
-    ///
-    /// Pacing is a per-connection property both ends must agree on: the pacer adds
-    /// framing, so one side framing and the other not is a protocol mismatch that
-    /// HANGS - not a weaker disguise. Twice this session a carrier was wired on one
-    /// side only and nothing failed at build or test time, so this exercises the
-    /// real client and server streams through the real pacer rather than trusting
-    /// that the two call sites match. The podman harness cannot run meek (it needs
-    /// CDN fronting), which makes this the only place the property is checkable.
+    /// Check that the client and server exchange data in both directions.
+    /// A framing mismatch can leave one side waiting indefinitely.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_paced_meek_pair_still_carries_data() {
         // Point the pacer at a class-based schedule so it engages without needing

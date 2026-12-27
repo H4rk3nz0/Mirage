@@ -367,7 +367,7 @@ impl<Id: Copy + Eq + Hash + Debug> CircuitPool<Id> {
 
     /// Mark a circuit as failed at the runtime level (transport
     /// error, peer reset, etc.). Pool transitions it to `Failed`
-    /// so the next [`tick`] retires it.
+    /// so the next [`Self::tick`] retires it.
     pub fn record_failure(&mut self, id: Id) -> Result<(), PoolError> {
         let class = *self.id_index.get(&id).ok_or(PoolError::UnknownId)?;
         let entries = self.by_class.get_mut(&class).ok_or(PoolError::UnknownId)?;

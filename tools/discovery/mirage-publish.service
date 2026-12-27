@@ -16,12 +16,14 @@
 # here, but it holds the key in memory permanently for no benefit the timer does
 # not already give.
 #
-# Install: edit the paths, User and channel flags below, then
+# Requires systemd 251+ and a matching private keygen.json. The configuration
+# wizard does not save the operator signing key. Verify that the file belongs
+# to this deployment before enabling the timer.
+# Install: edit the paths and channel flags below, then
 #   sudo cp mirage-publish.service mirage-publish.timer /etc/systemd/system/
 #   sudo systemctl enable --now mirage-publish.timer
 #   systemctl list-timers mirage-publish.timer      # confirm the next fire time
-# `mirage-setup` writes a copy of these two files with your channels already
-# filled in.
+# `mirage-setup` can also generate templates with the chosen channels.
 [Unit]
 Description=Publish Mirage bridge announcement for the current epoch
 Documentation=https://github.com/H4rk3nz0/Mirage/blob/main/docs/operators.md
@@ -30,10 +32,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=mirage
+DynamicUser=yes
+LoadCredential=keygen.json:/etc/mirage/keygen.json
 # --epochs defaults to 0,1 (current + next), so a run that is late or skipped
 # still leaves a valid announcement covering the following hour.
-ExecStart=/usr/local/bin/mirage-publish --from /etc/mirage/keygen.json --dht
+ExecStart=/usr/local/bin/mirage-publish --from %d/keygen.json --dht
 
 # The keyfile is the whole threat surface; give the unit as little else as
 # possible. ProtectSystem=strict makes the filesystem read-only, and the key is

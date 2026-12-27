@@ -1,13 +1,144 @@
 # Configuration
 
-Mirage is configured with a single JSON file per role - one for the **client**,
-one for the **bridge**. Every carrier, discovery channel, and feature is
-compiled into the binary; the config selects what runs. There are no build-time
-feature flags to get wrong.
+Mirage uses a single JSON file per role, one for the **client** and one for
+the **bridge**. The standard build selects carriers and discovery channels
+at runtime. [Experimental file signatures](post-quantum.md) require a build
+with the `experimental-pq` feature.
 
-Point a daemon at its file with `--config <path>` (or the role's default path).
-`mirage-setup` generates working files for both roles - start there and tune
-below.
+Supply one file, either as a positional path or with `--config <path>`.
+Unknown or repeated options and competing config paths are errors.
+`mirage-setup` can generate both files. Keep them private. The bridge
+file contains private keys and the client file contains a bearer invite.
+In **Bridge only** mode the wizard writes a separate private invite file.
+
+### Check before starting
+
+```sh
+mirage-client --config client.json --check-config
+mirage-bridge bridge.json --check-config
+```
+
+The offline check skips port binding, discovery, network detection and
+state-file updates. Review the listener scopes and compare padding, stream
+multiplexing and Proteus on both sides. The bridge also reports replay
+storage and log privacy settings.
+
+### Compare a pair without exchanging private files
+
+Run each command on the machine that already holds the corresponding config.
+Save each report to a new file. Use UTF-8, including in PowerShell 7 or later.
+
+```sh
+mirage-client --config client.json --check-config --json > client.report
+mirage-bridge --config bridge.json --check-config --json > bridge.report
+```
+
+Only exchange the two small reports with the other operator. From a source
+checkout with Python 3.11 or later, compare them locally.
+
+```sh
+python3 tools/compare_preflight.py client.report bridge.report
+```
+
+Exit 0 means the reported padding, stream multiplexing and Proteus on/off
+switches agree. Exit 1 lists every disagreement. Exit 2 means at least one
+report could not be compared. Append `--json` to the comparison command for
+machine output. Keep the reports private. They reveal the listener scope
+and three settings even though they omit addresses, paths, invites and keys.
+
+An example of a successful daemon report follows.
+
+```json
+{
+  "schema_version": 1,
+  "role": "client",
+  "ok": true,
+  "signature_verified": false,
+  "summary": {
+    "listener_scope": "loopback",
+    "padding": false,
+    "stream_mux": true,
+    "proteus": false
+  },
+  "error": null
+}
+```
+
+The primary listener scope is `loopback`, `wildcard`, `specific address` or
+`hostname`. Hostnames stay unresolved. A signed config must still pass the same
+verification as a normal launch. Only a fully accepted signed check sets
+`signature_verified` to true. The JSON report itself is unsigned.
+
+In JSON mode each daemon exits 0 for an accepted config and 2 for a rejection.
+On rejection, `ok` and `signature_verified` are false, `summary` is null and
+`error` identifies the stage. `arguments` means review the invocation,
+`config` covers reading, signature policy and decoding, and `settings` covers
+validation of the decoded configuration. Run the text check locally for more
+detail. Automation should also treat missing output as an error.
+
+The comparison covers the three configured framing switches. It cannot confirm
+compatible carriers, matching credentials, environment overrides, available
+resources or connectivity. Resolve disagreements with your operator before
+changing either file.
+
+### Preview a configuration migration
+
+From the source checkout, run the [migration preview](../tools/preview_migration.py)
+with Python 3.11 or later. Supply the role, the trusted directory containing
+the matching daemon and the local configuration. Use the same working
+directory as a normal launch so relative references resolve the same way.
+
+```sh
+python3 tools/preview_migration.py bridge ./target/release bridge.json
+python3 tools/preview_migration.py client ./target/release client.json
+```
+
+The preview runs the selected daemon's offline JSON check. It can flag
+one change today. The bridge ignores a non-null top-level `obfs_bind`.
+The tool rejects repeated JSON keys, including nested assignments. It
+prints fixed guidance and leaves the original bytes untouched. It does
+not start a listener, create a replacement file or add a configuration
+version field.
+
+| Exit | Meaning | Action |
+|---|---|---|
+| 0 | Validation passed with no known migration to suggest. | Keep the original. This check does not review every unrecognised field. |
+| 1 | Validation passed and a deprecated setting needs review. | Remove the named setting in a separate copy. Validate the copy before switching. Keep the original available for rollback. |
+| 2 | The preview could not validate the input or confirm that the same bytes were checked. | Check the role, files and signature policy. Use the ordinary offline check if the platform is unsupported. |
+
+**Signed configurations** require the same trusted public key and detached
+signature as a normal signed launch. Omitting the option requests an unsigned
+check. On Windows, use a daemon built with `experimental-pq`.
+
+```sh
+python3 tools/preview_migration.py bridge ./target/release bridge.json --signed-config deployment.pub bridge.sig
+```
+
+Changing any signed byte requires the operator to sign the new file.
+Verify the new file and its own signature together before use. Keep the
+old file and signature together for rollback. A failed signed check never
+retries unsigned.
+
+The preview accepts local regular files up to 16 MiB for JSON and 64 KiB
+each for the public key and signature. Windows holds the files open for
+shared reading. Linux supports unsigned previews using a sealed in-memory
+copy and `/proc/self/fd`. The signed reader rejects those descriptor paths.
+Other combinations refuse the preview. Use a trusted private directory
+and avoid concurrent edits. The preview cannot freeze files referenced
+inside the configuration.
+
+### Live diagnostics
+
+Both live checks try the local TCP port. An occupied port is a warning
+because a running daemon may already own it.
+
+- `mirage-client doctor client.json` tests bridge entries over TCP. It
+  returns a failure status if none respond. Check individual results for
+  partial failures. Success cannot establish a UDP path or a full session.
+- `mirage-bridge bridge.json --doctor` contacts the configured Reality
+  destinations when Reality is enabled. It skips the separate upstream
+  test unless you set `doctor_upstream`. Any failed remote check returns
+  a failure status.
 
 Unlisted keys take their default. Booleans default to `false`, optional strings
 to unset, and lists to empty unless noted.
@@ -20,12 +151,12 @@ to unset, and lists to empty unless noted.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `local_bind` | `127.0.0.1:1080` | SOCKS5 listen address. Use `socks5h://` in apps so DNS resolves at the bridge. |
+| `local_bind` | Required in JSON | SOCKS5 listen address. The wizard and invite CLI use `127.0.0.1:1080`. Use `socks5h://` in apps so DNS resolves at the bridge. |
 | `invite` | - | A single `mirage://...` invite. |
 | `invites` | `[]` | Multiple invites (a cohort). The client pools all their bridges. |
 | `handshake_timeout_secs` | `10` | Per-bridge handshake deadline. |
-| `entry_failure_backoff_secs` | `30` | How long a bridge that just failed is skipped. |
-| `success_state_path` | - | Absolute path to persist learned per-network carrier success across restarts. |
+| `entry_failure_backoff_secs` | `30` | How long to skip a bridge after a failure, in seconds. |
+| `success_state_path` | User state directory, if available | Stores per-network carrier history in `mirage/success-state.json` under `$XDG_STATE_HOME` or `$HOME/.local/state`. Set to `""` to disable persistence. |
 | `circuit_relay` | `false` | Request multi-hop onion routing (bridge must allow it). |
 
 ### Carrier selection
@@ -43,21 +174,21 @@ block. Each is selected at runtime - nothing to recompile.
 | `quic_obfs_password` | - | Shared password for QUIC (Hysteria2/H3) obfuscation. |
 | `quic_obfs_disable` | `false` | Turn QUIC obfuscation off (must match the bridge). |
 | `wu_evasion` | `false` | Add a printable preamble to high-entropy carriers (obfuscated QUIC + Shadowsocks-2022). It targets the first-TCP-payload heuristic measured by Wu et al.; the prefix length leaks through its first character, and its QUIC use has not been validated. A per-network posture; must match the bridge. See `allow_ss2022_outer`. |
-| `dnstt_enabled`, `dnstt_domain`, `dnstt_resolver` | `false` | DNS-tunnel carrier, its zone, and the resolver to use. |
+| `dnstt_enabled`, `dnstt_domain`, `dnstt_resolver` | `false` | DNS-tunnel carrier, delegated zone and explicit resolver IP address and port. |
 | `meek_front_domain`, `meek_path` | - | Domain-fronting (meek) front host and path. |
 | `doh_front_domain` | - | DNS-over-HTTPS front domain. |
-| `webrtc_signaling_host`, `webrtc_path`, `webrtc_ice_servers` | - | WebRTC carrier signaling host, path, and ICE servers. |
-| `vless_uuid_hex` | - | VLESS credential (must match the bridge). |
+| `webrtc_signaling_host`, `webrtc_path`, `webrtc_ice_servers` | - | WebRTC signaling host, path and ICE servers. An empty list uses host candidates only, without a default STUN or TURN service. |
+| `vless_uuid_hex` | - | Shared VLESS credential, sent before the encrypted Mirage session. Every selected carrier, including fallbacks, must protect the UUID. Raw TCP and dnstt are incompatible. WebSocket, meek and DoH require `carrier_tls`. |
 | `allow_insecure_raw` | `false` | Permit the unauthenticated plain-TCP carrier (testing only). |
 
 ### Whole-device VPN (TUN)
 
-See [getting-started section 4](getting-started.md#4-whole-device-vpn-optional). Linux
-only today; fails closed elsewhere.
+See [getting-started section 4](getting-started.md#4-whole-device-vpn-optional)
+for platform-specific privileges on Linux, macOS and Windows.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tun_enabled` | `false` | Capture the whole device, not just SOCKS-configured apps. |
+| `tun_enabled` | `false` | Enable device-wide routing through TUN, including apps without SOCKS settings. |
 | `tun_name` | `mirage0` | Interface name. |
 | `tun_address` | `10.200.0.1` | Interface address. |
 | `tun_netmask` | `255.255.255.0` | Interface netmask. |
@@ -70,20 +201,26 @@ only today; fails closed elsewhere.
 | `nostr_relays` | `[]` | Nostr relay URLs to fetch bridge announcements from. |
 | `dns_discovery_apexes` | `[]` | DNS apexes carrying TXT-record announcements. |
 | `dht_enabled` | `false` | Discover bridges over the BitTorrent mainline DHT. |
-| `dht_bootstrap_addrs` | `[]` | Custom DHT bootstrap nodes. |
+| `dht_bootstrap_addrs` | `[]` | When DHT discovery is enabled, an empty list uses public bootstrap nodes. |
 | `discovery_interval_secs` | `300` | How often to re-fetch announcements. |
 
 ### Proteus (traffic shaping)
 
-Replays a recorded flow's packet schedule on supported carriers. Both ends
-must use the same setting because Proteus adds framing; a mismatch prevents
-the session from working.
+Proteus adds framing on supported carriers. Both ends must agree on
+whether it is enabled.
+
+When Proteus is enabled, `mirage-setup` asks separately about automatic
+recording for each machine. The default answer is **No**, which requires
+a local `proteus_profile` path on that machine. Automatic recording makes
+direct HTTPS requests at runtime and exposes the machine's public IP to
+the recording sources. Existing and manually written configurations
+retain the behavior described below.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `proteus` | - | `true` selects replay shaping and enables automatic cover sourcing. The `lean` tier allows up to 2.5 GB/day of continuous cover (~0.23 Mbit/s); `balanced` allows 6 GB/day (~0.56 Mbit/s). These are wire budgets, not delivered user rates. Explicit modes are `"replay"`, `"video"`, and `"browse"`; the latter two generate synthetic schedules and have weaker cover evidence. See [Proteus](proteus.md). |
+| `proteus` | - | `true` selects replay shaping and allows automatic recording when `proteus_profile` is unset. The `lean` and `balanced` budgets cover 2.5 and 6 GB/day respectively, including padding. Explicit modes include `"replay"`, `"video"` and `"browse"`. See [Proteus](proteus.md). |
 | `proteus_max_gb_day` | tier ceiling | Override the wire budget in GB/day (`40`) or use `"unlimited"` to remove the cost filter. User throughput remains below the available cover bytes after framing, loss, and idle slots. A larger budget can admit faster captures but does not establish that they match real traffic. See [Proteus](proteus.md). |
-| `proteus_sources` | `global` | Where cover is recorded FROM: `global`, a region (`cn`, `ir`, `ru`, `tr`), or a comma-separated list of your own URLs. **The default is Wikipedia + PeerTube, which is blocked in several of the places this tool is for** - set a region or your own list on a censored client. |
+| `proteus_sources` | `global` | Automatic recording uses a named pack or a comma-separated list. The global pack includes Wikipedia and PeerTube. A custom list still permits fallback to global video sources, and recording may also contact the configured Reality host. Use a local `proteus_profile` to disable automatic recording. |
 | `proteus_profile` | - | Pin a specific trace file or library directory instead. **Setting this turns auto-sourcing off**, and also turns off the bridge-library sync. |
 | `proteus_profile_up` | - | Separate library for the UPSTREAM direction. Self-sourcing sets this to the dense `upstream` class automatically; if you pin `proteus_profile` by hand you should set this too, or the tunnel inherits a 20x-slower download. Note that pointing `proteus_profile` at a library ROOT pools the class subdirs for downstream but deliberately EXCLUDES `upstream/`, which is recorded dense to carry flow control and is the wrong shape to wear as downstream browsing. See [Proteus](proteus.md). |
 
@@ -105,9 +242,9 @@ continuously: [cover sources](../tools/cover-sources/README.md).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `pad_enabled` | `false` | Constant-bitrate padding on carrier streams. |
+| `pad_enabled` | `true` | Frame padding. Match the bridge setting. Constant bitrate requires a frame size. |
 | `pad_cbr_frame_bytes`, `pad_cbr_interval_ms` | -, `10` | Padding frame size and cadence. |
-| `stream_mux_enabled` | `false` | Multiplex multiple flows over one carrier connection. |
+| `stream_mux_enabled` | `true` | Multiplex multiple flows over one carrier connection. Circuit relay disables this on the client. |
 | `cover_destinations` | `[]` | Real hosts to fetch as decoy traffic when idle. |
 | `cover_idle_secs`, `cover_interval_secs` | `60`, `30` | Idle threshold before cover starts and its cadence. |
 | `cover_max_fraction` | `0.05` | Cap cover at this fraction of real traffic. |
@@ -120,8 +257,10 @@ continuously: [cover sources](../tools/cover-sources/README.md).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `bind` | - | Address the bridge listens on. |
-| `max_concurrent_sessions` | - | Cap on simultaneous sessions. |
+| `bind` | Required | TCP listen address including port. Use an IP literal for UDP listeners, for example `[::]:8443`. |
+| `doctor_upstream` | Unset | Optional TCP destination for `--doctor` only. Supply an operator-approved `host:port` such as `operator.example:443`. No built-in upstream test target. |
+| `max_concurrent_sessions` | `4096` | Positive limit on simultaneous sessions. |
+| `pad_enabled`, `stream_mux_enabled` | `true`, `true` | Frame padding and stream multiplexing. Use matching client settings. |
 | `handshake_timeout_secs` | `10` | Per-connection handshake deadline. |
 | `replay_capacity` | - | Size of the token/handshake replay set. |
 | `rate_limit_per_ip_per_minute`, `max_concurrent_per_ip`, `rate_limit_max_entries` | - | Per-IP rate limiting. |
@@ -132,8 +271,8 @@ continuously: [cover sources](../tools/cover-sources/README.md).
 |---|---|---|
 | `allow_private_network_targets` | `false` | Permit proxying to RFC1918/CGNAT/ULA. Loud opt-in. |
 | `allow_loopback_targets` | `false` | Permit proxying to loopback - **independent** of the above. |
-| `anonymize_target_logs` | `true` | Replace the destination with `<anonymized>` in logs. |
-| `anonymize_client_logs` | `true` | Anonymize client IPs in logs. |
+| `anonymize_target_logs` | `true` | Redact destinations in bridge logs. |
+| `anonymize_client_logs` | `true` | Replace client IPs with per-run labels. Events with the same label are linkable during that run. |
 
 > Link-local, the cloud-metadata endpoint, and multicast are refused regardless
 > of these flags.
@@ -148,10 +287,11 @@ continuously: [cover sources](../tools/cover-sources/README.md).
 | `reality_probe_accept_legacy` | `false` | Accept pre-epoch-MAC probes (keep off unless mid-migration). |
 | `hysteria2_enabled`, `hysteria2_bind` | `false` | Hysteria2 QUIC carrier and its UDP listener (defaults to the `bind` host:port). |
 | `hysteria2_send_rate_mbps` | `100` | Advertised send rate (Mbps) the Hysteria2 congestion control paces to. |
-| `hysteria2_hostname` | - | TLS front (SNI) the Hysteria2 listener presents. Set a real HTTP/3 origin you actually serve; empty derives a per-bridge SAN from the static key. |
+| `hysteria2_hostname` | - | TLS front (SNI) the Hysteria2 listener presents. Set this to an HTTP/3 origin you serve. If empty, the bridge derives its own SAN from the static key. |
 | `hysteria2_brutal` | `false` | Opt-in BRUTAL loss-immune congestion control. Leave OFF except on genuinely lossy/hostile links - a constant send rate is itself a behavioural tell. |
 | `hysteria2_cert_der_path`, `hysteria2_key_der_path` | - | Serve a real leaf cert (DER) + PKCS#8 key (DER) instead of a self-signed one; set **both or neither**. Closes the self-signed-cert active-prober tell. |
-| `obfs_enabled`, `obfs_bind` | `false` | obfs-tcp carrier and its listener. |
+| `obfs_enabled` | `false` | Enable the obfs-tcp carrier on the primary listener. |
+| `obfs_bind` | Unset | Deprecated and ignored. See [Preview a configuration migration](#preview-a-configuration-migration). |
 | `ws_enabled` | `false` | Accept the WebSocket carrier. |
 | `quic_obfs_password`, `quic_obfs_secret_hex`, `quic_obfs_disable` | - | QUIC obfuscation credentials. `quic_obfs_secret_hex` also keys the anti-probe knock - set it, and it's embedded in invites automatically. |
 | `wu_evasion` | `false` | Add the same experimental printable preamble on high-entropy carriers. For QUIC it must match the client; Shadowsocks is auto-detected per connection. This is not validated as native QUIC cover or a general entropy-DPI bypass. |
@@ -266,6 +406,9 @@ must hold a matching `port_hop` invite (mint one with `mirage-keygen
 `metrics_bind` exposes Prometheus metrics (keep it on loopback). `gossip_*` lets a
 fleet of bridges share probe intelligence. Replay/claim durability is controlled
 by `replay_log_path` / `claim_log_path` and their `_fsync` toggles.
+An omitted `replay_log_path` uses a file in the bridge's state directory
+when available. Without a state directory, or with an explicit `""`, replay
+protection is in memory and resets on restart.
 
 ### Admin web UI
 
@@ -281,5 +424,9 @@ with the `--admin-ui` flag or these keys:
 ---
 
 Secrets (`*_sk_hex`, `*_secret_hex`, `ss2022_psk_hex`, the `invite`) are
-sensitive. Keep bridge/client config files `0600`; `mirage-setup` and
-`mirage-keygen` write them that way. Never commit them.
+sensitive. On Unix, `mirage-setup` and `mirage-keygen` set config file
+permissions to `0600`. On Windows, use a private folder with restricted
+access. The tools prepare all requested files first and replace each file
+atomically. If a later replacement fails, check the reported paths before
+retrying. The whole batch cannot be rolled back automatically. Never commit
+these files.

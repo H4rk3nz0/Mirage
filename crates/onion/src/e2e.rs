@@ -8,7 +8,7 @@
 //! that were already on the wire and nothing consumed them: the client's
 //! ephemeral rides in the sealed INTRODUCE
 //! ([`crate::introduce_sealed::Introduction`]), and the service's comes back in
-//! [`mirage_circuit::rendezvous::RendezvousBody`], forwarded to the client by the
+//! `mirage_circuit::rendezvous::RendezvousBody`, forwarded to the client by the
 //! rendezvous point precisely so the two can key past it.
 //!
 //! # Why not just run a Mirage session over the circuit

@@ -92,7 +92,7 @@ impl Class {
 }
 
 /// Application-supplied class hint. Set via
-/// [`crate::classifier::Classifier::classify_with_hint`] or the
+/// [`crate::classifier::Classifier::classify`] or the
 /// per-stream submit API at the SOCKS5 frontend.
 ///
 /// A Mirage-aware client (browser extension, mobile SDK, library

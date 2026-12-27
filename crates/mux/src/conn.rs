@@ -1,6 +1,6 @@
 //! Async connection driver over a Mirage session carrier.
 //!
-//! [`MuxState`](crate::state::MuxState) is I/O-free; this module is the
+//! [`MuxState`] is I/O-free; this module is the
 //! canonical tokio driver the crate docs promised. It owns one carrier
 //! (typically a decrypted `SessionStream`), pumps mux frames in both
 //! directions, and hands out per-stream [`MuxStream`] duplex handles that
@@ -31,13 +31,12 @@
 //!
 //! `state`  superset  `streams`  superset  `{out, inb}` (leaves). A task holding a leaf lock
 //! never reaches back up for `state`; the handle methods that touch `state`
-//! (`open`/`accept`/`reject`/grant) take leaf locks and `state`
-//! *sequentially*, never nested leaf-then-state. This is acyclic, so the
-//! driver cannot self-deadlock.
+//! release any leaf lock before acquiring `state`. Credit grants recheck
+//! the consumed bytes under `state` then `inb`, in that order.
 
 // The read/write hot paths index into buffers only after explicit length
-// checks (`ReadBuf::remaining()`, `VecDeque` bounds) and use `window / 2` as
-// the credit-grant threshold; both are intentional and bounds-safe.
+// checks (`ReadBuf::remaining()`, `VecDeque` bounds). The credit controller
+// intentionally uses integer thresholds.
 #![allow(clippy::indexing_slicing, clippy::integer_division)]
 
 use std::collections::{HashMap, VecDeque};
@@ -48,11 +47,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 
+use crate::accounting::{data_len, ByteUsage, Counters};
 use crate::frame::{MuxFrame, MuxFrameError};
-use crate::policy::MuxPolicy;
-use crate::state::{MuxEvent, MuxState, MuxStateError};
+use crate::policy::{MuxPolicy, DEFAULT_INITIAL_WINDOW};
+use crate::state::{Decision, MuxEvent, MuxState, MuxStateError};
 use crate::stream::StreamRole;
 use crate::target::MuxTarget;
 
@@ -77,6 +77,11 @@ pub enum MuxConnError {
 
 // -- per-stream shared buffers -----------------------------------------------
 
+const RESERVE_WINDOWS: u32 = 3;
+// A half-window of nominal 16 KiB frames carries 14 fewer application
+// bytes than 32 KiB. Waiting for those last bytes costs another frame.
+const TWO_BODIES: u32 = 2 * crate::frame::MAX_MUX_FRAME_BODY as u32;
+
 struct OutBuf {
     /// Application bytes staged for the writer to frame + send.
     buf: VecDeque<u8>,
@@ -100,6 +105,11 @@ struct InBuf {
     buffered: usize,
     /// Bytes consumed since the last `WindowUpdate` grant.
     unacked: u32,
+    /// Total bytes read by the application, saturating at u32::MAX.
+    consumed: u32,
+    /// One permit per extra receive window. Keep it until the corresponding
+    /// credit has been consumed or the receive direction finishes draining.
+    extra: Option<OwnedSemaphorePermit>,
     /// Peer half-closed its write side (`EndLocal`) -> EOF once drained.
     eof: bool,
     /// Peer/connection reset this stream (error code).
@@ -109,16 +119,32 @@ struct InBuf {
 
 struct StreamShared {
     id: u32,
-    /// Per-direction flow-control window; also the staging-buffer cap.
+    counts: Arc<Counters>,
+    /// Initial credit in each direction and the fixed send staging cap.
     window: u32,
     out: Mutex<OutBuf>,
     inb: Mutex<InBuf>,
 }
 
+impl Drop for StreamShared {
+    fn drop(&mut self) {
+        // A reset removes routing immediately, but a detached handle may
+        // still read already-buffered DATA. Settle only the remaining suffix
+        // when the last owner releases it, including cancelled opens.
+        if let Ok(input) = self.inb.get_mut() {
+            self.counts.discard_receive(input.buffered);
+        }
+        if let Ok(output) = self.out.get_mut() {
+            self.counts.discard_send(output.buf.len());
+        }
+    }
+}
+
 impl StreamShared {
-    fn new(id: u32, window: u32) -> Self {
+    fn new(id: u32, window: u32, counts: Arc<Counters>) -> Self {
         Self {
             id,
+            counts,
             window,
             out: Mutex::new(OutBuf {
                 buf: VecDeque::new(),
@@ -133,17 +159,105 @@ impl StreamShared {
                 cursor: 0,
                 buffered: 0,
                 unacked: 0,
+                consumed: 0,
+                extra: None,
                 eof: false,
                 reset: None,
                 read_waker: None,
             }),
         }
     }
+
+    fn credit_due(&self, inb: &InBuf, paced: bool) -> bool {
+        if inb.eof || inb.reset.is_some() {
+            return false;
+        }
+        let extra = inb
+            .extra
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits);
+        if paced && self.window == DEFAULT_INITIAL_WINDOW {
+            // During startup send two grants over the original window. Both
+            // can reach a single return slot even when the sender has no
+            // remaining credit. Thereafter aim for half of the expanded
+            // window, accounting for the headers on complete mux frames.
+            let startup = inb.consumed.saturating_sub(inb.unacked) < 2 * TWO_BODIES;
+            let threshold = if startup {
+                TWO_BODIES
+            } else {
+                TWO_BODIES * (1 + extra as u32)
+            };
+            return inb.unacked >= threshold;
+        }
+        let receive_window = self.window * (1 + extra as u32);
+        inb.unacked >= (receive_window / 2).max(1)
+    }
+
+    /// Both the reader and a writer recovering from a full queue may notice
+    /// the same grant. Commit it once, only after the frame is queued.
+    fn grant_consumed(&self, st: &mut MuxState, reserve: Option<&Arc<Semaphore>>) {
+        let mut inb = self.inb.lock().expect("inb lock");
+        if !self.credit_due(&inb, reserve.is_some()) {
+            return;
+        }
+        let held = inb
+            .extra
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits) as u32;
+        let mut repay = 0;
+        let extra = reserve.and_then(|pool| {
+            let target = if self.window == DEFAULT_INITIAL_WINDOW {
+                // A sole bulk reader grows from one loan to three after four
+                // complete mux bodies. Competing readers share those same
+                // three loans. Unused open streams do not count as demand.
+                let users = st.register_reserve_user(self.id)?;
+                if inb.consumed < 2 * TWO_BODIES {
+                    1
+                } else {
+                    RESERVE_WINDOWS.div_ceil(users)
+                }
+            } else if inb.consumed >= self.window {
+                // Preserve the one-window-at-a-time policy on custom windows.
+                held + 1
+            } else {
+                return None;
+            };
+            if target < held {
+                // An advertised grant cannot be revoked. Withhold only whole
+                // windows that the application has actually consumed.
+                repay = (held - target).min(inb.unacked / self.window);
+                return None;
+            }
+            let count = (target - held).min(pool.available_permits() as u32);
+            if count == 0 {
+                return None;
+            }
+            Arc::clone(pool).try_acquire_many_owned(count).ok()
+        });
+        let borrowed = extra.as_ref().map_or(0, OwnedSemaphorePermit::num_permits) as u32;
+        let delta = inb.unacked - repay * self.window + borrowed * self.window;
+        if delta == 0 || st.grant_credit(self.id, delta).is_ok() {
+            inb.unacked = 0;
+            if repay != 0 {
+                let permits = inb.extra.as_mut().expect("repaying held credit");
+                drop(permits.split(repay as usize).expect("enough permits"));
+            }
+            if let Some(permit) = extra {
+                if let Some(held) = &mut inb.extra {
+                    held.merge(permit);
+                } else {
+                    inb.extra = Some(permit);
+                }
+            }
+        }
+        // On a full queue the uncommitted permit drops and unacked stays due.
+    }
 }
 
 // -- connection innards (shared by both tasks + all handles) -----------------
 
 struct ConnInner {
+    counts: Arc<Counters>,
     state: Mutex<MuxState>,
     streams: Mutex<HashMap<u32, Arc<StreamShared>>>,
     open_waiters: Mutex<HashMap<u32, oneshot::Sender<Result<(), u8>>>>,
@@ -151,6 +265,7 @@ struct ConnInner {
     writer_wake: Notify,
     closed: AtomicBool,
     policy: MuxPolicy,
+    receive_reserve: Option<Arc<Semaphore>>,
     /// Abort handle for the reader task. `close()` uses it to interrupt the
     /// reader's blocking `rd.read().await` so the carrier is dropped (and a FIN
     /// emitted) promptly on a LOCAL close, instead of waiting for the peer to
@@ -162,15 +277,71 @@ impl ConnInner {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
+
+    // An old handle may outlive a peer reset. Never retire a new stream
+    // that was subsequently assigned the same id.
+    fn retire(&self, shared: &Arc<StreamShared>, code: u8, cancelled_open: bool) {
+        let mut st = self.state.lock().expect("state lock");
+        if cancelled_open {
+            self.open_waiters
+                .lock()
+                .expect("waiters lock")
+                .remove(&shared.id);
+            st.cancelled_opens = st.cancelled_opens.saturating_add(1);
+        }
+        let mut streams = self.streams.lock().expect("streams lock");
+        if !streams
+            .get(&shared.id)
+            .is_some_and(|s| Arc::ptr_eq(s, shared))
+        {
+            return;
+        }
+        streams.remove(&shared.id);
+        let full = st.pending_outbound_len() == self.policy.max_pending_outbound;
+        st.decide(shared.id, Decision::Reset(code));
+        // Withdrawing the only unsent Begin can free the last slot without
+        // the writer ever seeing a full queue. Recover deferred work now.
+        if full && st.pending_outbound_len() < self.policy.max_pending_outbound {
+            st.retry_decisions();
+            for sh in streams.values() {
+                if st.pending_outbound_len() == self.policy.max_pending_outbound {
+                    break;
+                }
+                sh.grant_consumed(&mut st, self.receive_reserve.as_ref());
+            }
+        }
+        drop(streams);
+        drop(st);
+        self.writer_wake.notify_one();
+    }
+}
+
+// Own the registration until open() actually returns the handle. A successful
+// oneshot send alone does not imply that the application received it.
+struct PendingOpen<'a> {
+    inner: &'a ConnInner,
+    shared: &'a Arc<StreamShared>,
+    armed: bool,
+}
+
+impl Drop for PendingOpen<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.inner.retire(self.shared, 0x00, true);
+        }
+    }
 }
 
 /// Tear the connection down: fail every live stream and open-waiter, and
-/// wake the writer so it exits. Idempotent.
+/// wake an idle writer so it exits. Idempotent.
 fn close_connection(inner: &Arc<ConnInner>) {
     if inner.closed.swap(true, Ordering::AcqRel) {
         return;
     }
     let streams: Vec<Arc<StreamShared>> = {
+        let mut st = inner.state.lock().expect("state lock");
+        inner.counts.discard_send(st.pending_bytes().1);
+        st.shutdown();
         let mut map = inner.streams.lock().expect("streams lock");
         map.drain().map(|(_, v)| v).collect()
     };
@@ -187,6 +358,8 @@ fn close_connection(inner: &Arc<ConnInner>) {
         {
             let mut ob = sh.out.lock().expect("out lock");
             ob.closed = true;
+            inner.counts.discard_send(ob.buf.len());
+            ob.buf = VecDeque::new();
             if let Some(w) = ob.write_waker.take() {
                 w.wake();
             }
@@ -199,10 +372,7 @@ fn close_connection(inner: &Arc<ConnInner>) {
     inner.open_waiters.lock().expect("waiters lock").clear();
     inner.writer_wake.notify_one();
     // Interrupt the reader's blocking read so it drops its carrier half now.
-    // With the writer already exiting (via writer_wake -> is_closed check) and
-    // dropping its half, both halves drop and the carrier emits a FIN. Harmless
-    // if the reader is the one calling this (on carrier EOF it is already
-    // returning) - aborting a finished task is a no-op.
+    // Harmless if the reader is already returning after carrier EOF.
     if let Some(h) = inner.reader_abort.lock().expect("reader_abort lock").take() {
         h.abort();
     }
@@ -215,6 +385,31 @@ fn close_connection(inner: &Arc<ConnInner>) {
 #[derive(Clone)]
 pub struct MuxConnection {
     inner: Arc<ConnInner>,
+    writer_abort: tokio::task::AbortHandle,
+}
+
+/// A local sample of queues attached to a connection's routing table.
+/// Capacities count payload allocations only. They exclude queue metadata,
+/// frame bodies in the state machine, driver buffers, detached handles and
+/// the underlying carrier. This is neither a memory limit nor process RSS.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QueueUsage {
+    /// Bytes staged by applications, before framing.
+    pub send_bytes: usize,
+    /// Bytes delivered to stream queues but not yet read by applications.
+    pub receive_bytes: usize,
+    /// Total allocated byte capacity of the send queues, even when empty.
+    pub send_capacity: usize,
+    /// Allocated byte capacity of received chunks, including partially read prefixes.
+    pub receive_capacity: usize,
+    /// Outbound data and control frames waiting in the state machine.
+    pub pending_frames: usize,
+    /// Accept or reset decisions waiting for an outbound slot.
+    pub deferred_controls: usize,
+    /// Cumulative decisions delayed by a full queue on this connection.
+    pub control_deferrals: u64,
+    /// Cumulative open futures discarded while waiting for a result.
+    pub cancelled_opens: u64,
 }
 
 /// Receives peer-opened streams (responder side).
@@ -229,7 +424,39 @@ impl MuxConnection {
     where
         C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        Self::start(carrier, role, policy, None)
+    }
+
+    /// Allow sustained reads to borrow up to three extra receive windows
+    /// shared by the entire connection (at most 192 KiB of payload credit).
+    /// The initial window and send staging cap stay unchanged. The peer
+    /// learns about extra credit via ordinary WindowUpdate frames, so it
+    /// can use the original driver. Larger custom windows get no reserve.
+    pub fn with_receive_reserve<C>(
+        carrier: C,
+        role: StreamRole,
+        policy: MuxPolicy,
+    ) -> (Self, MuxAcceptor)
+    where
+        C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let reserve = (policy.initial_window <= DEFAULT_INITIAL_WINDOW)
+            .then(|| Arc::new(Semaphore::new(RESERVE_WINDOWS as usize)));
+        Self::start(carrier, role, policy, reserve)
+    }
+
+    fn start<C>(
+        carrier: C,
+        role: StreamRole,
+        policy: MuxPolicy,
+        receive_reserve: Option<Arc<Semaphore>>,
+    ) -> (Self, MuxAcceptor)
+    where
+        C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let inner = Arc::new(ConnInner {
+            counts: Arc::default(),
+            receive_reserve,
             state: Mutex::new(MuxState::new(role, policy.clone())),
             streams: Mutex::new(HashMap::new()),
             open_waiters: Mutex::new(HashMap::new()),
@@ -242,10 +469,11 @@ impl MuxConnection {
         let (accept_tx, accept_rx) = mpsc::unbounded_channel();
         let reader = tokio::spawn(reader_task(Arc::clone(&inner), rd, accept_tx));
         *inner.reader_abort.lock().expect("reader_abort lock") = Some(reader.abort_handle());
-        tokio::spawn(writer_task(Arc::clone(&inner), wr));
+        let writer = tokio::spawn(writer_task(Arc::clone(&inner), wr));
         (
             MuxConnection {
-                inner: Arc::clone(&inner),
+                inner,
+                writer_abort: writer.abort_handle(),
             },
             MuxAcceptor { rx: accept_rx },
         )
@@ -254,15 +482,23 @@ impl MuxConnection {
     /// Open a new stream to `target`. Resolves once the peer acknowledges
     /// (for the SOCKS path: once the bridge has connected the upstream), or
     /// errors if the peer refuses or the connection dies.
+    /// Dropping the future withdraws an unsent request or schedules a reset
+    /// for a request already handed off to the carrier.
     pub async fn open(&self, target: MuxTarget) -> Result<MuxStream, MuxConnError> {
-        if self.inner.is_closed() {
-            return Err(MuxConnError::Closed);
-        }
         let window = self.inner.policy.initial_window;
         let (id, sh, rx) = {
             let mut st = self.inner.state.lock().expect("state lock");
+            // Register under the same lock close_connection uses to drain
+            // state. Either the closer sees the waiter or we observe closure.
+            if self.inner.is_closed() {
+                return Err(MuxConnError::Closed);
+            }
             let id = st.open_local(target).map_err(map_open_err)?.raw();
-            let sh = Arc::new(StreamShared::new(id, window));
+            let sh = Arc::new(StreamShared::new(
+                id,
+                window,
+                Arc::clone(&self.inner.counts),
+            ));
             self.inner
                 .streams
                 .lock()
@@ -278,24 +514,17 @@ impl MuxConnection {
         };
         // Nudge the writer to emit the Begin frame.
         self.inner.writer_wake.notify_one();
-        // Close-race guard (MUX-1): if the connection closed between the
-        // is_closed() check above and inserting our waiter, close_connection
-        // already drained the then-empty maps and - being idempotent - will
-        // never revisit them, so nothing would ever resolve or drop our Sender
-        // and `rx.await` would hang forever. Re-check and self-clean. This is
-        // race-free: close_connection sets closed=true (AcqRel) strictly before
-        // clearing open_waiters, so either we observe closed here and clean up,
-        // or close runs after and drops our Sender (rx resolves to Err).
-        if self.inner.is_closed() {
-            self.inner
-                .open_waiters
-                .lock()
-                .expect("waiters lock")
-                .remove(&id);
-            self.inner.streams.lock().expect("streams lock").remove(&id);
-            return Err(MuxConnError::Closed);
-        }
-        match rx.await {
+        let mut guard = PendingOpen {
+            inner: &self.inner,
+            shared: &sh,
+            armed: true,
+        };
+        let result = rx.await;
+        // The caller has now observed completion. A refusal or close has its
+        // own cleanup, and a successful open transfers ownership to MuxStream.
+        guard.armed = false;
+        drop(guard);
+        match result {
             Ok(Ok(())) => Ok(MuxStream {
                 inner: Arc::clone(&self.inner),
                 shared: sh,
@@ -311,15 +540,61 @@ impl MuxConnection {
         self.inner.state.lock().expect("state lock").open_streams()
     }
 
+    /// Read per-connection payload and plaintext mux counts. This scans the
+    /// pending frame queue without draining it. Use [Self::queue_usage] for
+    /// stream staging and allocation gauges. Only compare totals at rest.
+    pub fn byte_usage(&self) -> ByteUsage {
+        let pending = self.inner.state.lock().expect("state lock").pending_bytes();
+        self.inner.counts.sample(pending)
+    }
+
+    /// Sample queue occupancy without draining data or changing flow control.
+    /// The sample visits registered streams and receive chunks on demand.
+    /// Locks are released between queues, so concurrent IO can move bytes
+    /// during a sample. Use quiescent checkpoints for exact comparisons.
+    pub fn queue_usage(&self) -> QueueUsage {
+        let st = self.inner.state.lock().expect("state lock");
+        let mut usage = QueueUsage {
+            pending_frames: st.pending_outbound_len(),
+            deferred_controls: st.deferred_count(),
+            control_deferrals: st.control_deferrals,
+            cancelled_opens: st.cancelled_opens,
+            ..QueueUsage::default()
+        };
+        drop(st);
+        let streams: Vec<_> = self
+            .inner
+            .streams
+            .lock()
+            .expect("streams lock")
+            .values()
+            .cloned()
+            .collect();
+        for sh in streams {
+            let out = sh.out.lock().expect("out lock");
+            usage.send_bytes += out.buf.len();
+            usage.send_capacity += out.buf.capacity();
+            drop(out);
+
+            let input = sh.inb.lock().expect("inb lock");
+            usage.receive_bytes += input.buffered;
+            usage.receive_capacity += input.chunks.iter().map(Vec::capacity).sum::<usize>();
+        }
+        usage
+    }
+
     /// Whether the connection has been torn down.
     pub fn is_closed(&self) -> bool {
         self.inner.is_closed()
     }
 
-    /// Tear the connection down (fails all streams; the carrier is dropped
-    /// when both tasks exit).
+    /// Fail all streams and cancel both carrier tasks. An active write can
+    /// finish accounting for its unwritten suffix after this call returns.
     pub fn close(&self) {
         close_connection(&self.inner);
+        // A blocked write, flush or shutdown cannot observe writer_wake.
+        // Also cancel if peer EOF already initiated ordinary shutdown.
+        self.writer_abort.abort();
     }
 }
 
@@ -354,8 +629,16 @@ impl IncomingStream {
         self.decided = true;
         {
             let mut st = self.inner.state.lock().expect("state lock");
-            // accept() queues BeginOk; ignore an error (stream already gone).
-            let _ = st.accept(self.shared.id);
+            let registered = self
+                .inner
+                .streams
+                .lock()
+                .expect("streams lock")
+                .get(&self.shared.id)
+                .is_some_and(|s| Arc::ptr_eq(s, &self.shared));
+            if registered {
+                st.decide(self.shared.id, Decision::Accept);
+            }
         }
         self.inner.writer_wake.notify_one();
         MuxStream {
@@ -369,16 +652,7 @@ impl IncomingStream {
     /// the initiator can map it to e.g. a SOCKS5 failure reply).
     pub fn reject(mut self, code: u8) {
         self.decided = true;
-        {
-            let mut st = self.inner.state.lock().expect("state lock");
-            let _ = st.reset(self.shared.id, code);
-        }
-        self.inner
-            .streams
-            .lock()
-            .expect("streams lock")
-            .remove(&self.shared.id);
-        self.inner.writer_wake.notify_one();
+        self.inner.retire(&self.shared, code, false);
     }
 }
 
@@ -388,17 +662,7 @@ impl Drop for IncomingStream {
             return;
         }
         // Dropped without a decision -> refuse it so the peer doesn't hang.
-        let mut st = self.inner.state.lock().expect("state lock");
-        let _ = st
-            .reject(self.shared.id)
-            .or_else(|_| st.reset(self.shared.id, 0x01));
-        drop(st);
-        self.inner
-            .streams
-            .lock()
-            .expect("streams lock")
-            .remove(&self.shared.id);
-        self.inner.writer_wake.notify_one();
+        self.inner.retire(&self.shared, 0x01, false);
     }
 }
 
@@ -433,6 +697,9 @@ impl AsyncRead for MuxStream {
         rbuf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let me = self.get_mut();
+        if rbuf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         let mut inb = me.shared.inb.lock().expect("inb lock");
         let mut copied = 0usize;
         while rbuf.remaining() > 0 {
@@ -457,21 +724,24 @@ impl AsyncRead for MuxStream {
             }
         }
         if copied > 0 {
+            me.inner
+                .counts
+                .stream_read
+                .fetch_add(copied as u64, Ordering::Relaxed);
             inb.unacked = inb.unacked.saturating_add(copied as u32);
-            // Grant back consumed credit once half a window has drained, so
-            // the peer's send window stays open without a frame per read.
-            let grant = if inb.unacked >= me.shared.window / 2 {
-                let g = inb.unacked;
-                inb.unacked = 0;
-                Some(g)
-            } else {
-                None
-            };
-            drop(inb);
-            if let Some(g) = grant {
+            inb.consumed = inb.consumed.saturating_add(copied as u32);
+            if inb.buffered == 0 && (inb.eof || inb.reset.is_some()) {
+                inb.extra = None;
+            }
+            if me
+                .shared
+                .credit_due(&inb, me.inner.receive_reserve.is_some())
+            {
+                drop(inb);
                 {
                     let mut st = me.inner.state.lock().expect("state lock");
-                    let _ = st.grant_credit(me.id, g);
+                    me.shared
+                        .grant_consumed(&mut st, me.inner.receive_reserve.as_ref());
                 }
                 me.inner.writer_wake.notify_one();
             }
@@ -499,7 +769,7 @@ impl AsyncWrite for MuxStream {
     ) -> Poll<io::Result<usize>> {
         let me = self.get_mut();
         let mut ob = me.shared.out.lock().expect("out lock");
-        if ob.closed {
+        if ob.closed || ob.ending {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "mux stream closed",
@@ -513,6 +783,10 @@ impl AsyncWrite for MuxStream {
         let space = cap - ob.buf.len();
         let n = buf.len().min(space);
         ob.buf.extend(&buf[..n]);
+        me.inner
+            .counts
+            .stream_written
+            .fetch_add(n as u64, Ordering::Relaxed);
         drop(ob);
         me.inner.writer_wake.notify_one();
         Poll::Ready(Ok(n))
@@ -542,26 +816,7 @@ impl AsyncWrite for MuxStream {
 
 impl Drop for MuxStream {
     fn drop(&mut self) {
-        // Remove from the routing map and, if the stream is still live in the
-        // state machine (i.e. not gracefully closed), Reset it so the peer
-        // promptly tears down its upstream. reset() on an already-closed /
-        // unknown id is a harmless no-op.
-        let was_present = self
-            .inner
-            .streams
-            .lock()
-            .expect("streams lock")
-            .remove(&self.id)
-            .is_some();
-        if !was_present {
-            return;
-        }
-        let mut st = self.inner.state.lock().expect("state lock");
-        if st.stream_state(self.id).is_some() {
-            let _ = st.reset(self.id, 0x00);
-            drop(st);
-            self.inner.writer_wake.notify_one();
-        }
+        self.inner.retire(&self.shared, 0x00, false);
     }
 }
 
@@ -581,18 +836,23 @@ async fn reader_task<R>(
 ) where
     R: AsyncRead + Unpin,
 {
-    let mut acc: Vec<u8> = Vec::with_capacity(crate::frame::MAX_MUX_FRAME_LEN);
-    let mut tmp = vec![0u8; 16 * 1024];
+    // A full buffer always contains a complete frame or an invalid length.
+    // Read into its free tail and compact at most one incomplete frame per
+    // read. A batch of small controls no longer shifts the tail per frame.
+    let mut buf = vec![0u8; crate::frame::MAX_MUX_FRAME_LEN];
+    let mut used = 0;
     'outer: loop {
-        let n = match rd.read(&mut tmp).await {
+        let n = match rd.read(&mut buf[used..]).await {
             Ok(n) if n > 0 => n,
             Ok(_) | Err(_) => break, // carrier EOF or error
         };
-        acc.extend_from_slice(&tmp[..n]);
-        loop {
-            match MuxFrame::decode_one(&acc) {
+        inner.counts.mux_read.fetch_add(n as u64, Ordering::Relaxed);
+        used += n;
+        let mut pos = 0;
+        while pos < used {
+            match MuxFrame::decode_one(&buf[pos..used]) {
                 Ok((frame, consumed)) => {
-                    acc.drain(..consumed);
+                    pos += consumed;
                     if handle_frame(&inner, &accept_tx, frame).is_break() {
                         break 'outer;
                     }
@@ -601,8 +861,10 @@ async fn reader_task<R>(
                 Err(_) => break 'outer,                        // wire protocol violation
             }
         }
-        // Flush any auto-replies (BeginOk/Reset) and act on credit changes.
-        inner.writer_wake.notify_one();
+        if pos > 0 {
+            buf.copy_within(pos..used, 0);
+            used -= pos;
+        }
     }
     close_connection(&inner);
 }
@@ -615,10 +877,33 @@ fn handle_frame(
 ) -> std::ops::ControlFlow<()> {
     use std::ops::ControlFlow::Continue;
     let sid = frame.stream_id;
+    let payload = data_len(&frame);
+    inner
+        .counts
+        .decoded
+        .fetch_add(frame.wire_size() as u64, Ordering::Relaxed);
+    if payload != 0 {
+        inner
+            .counts
+            .data_read
+            .fetch_add(payload as u64, Ordering::Relaxed);
+    }
     let ev = {
         let mut st = inner.state.lock().expect("state lock");
-        match st.recv(frame) {
+        if inner.is_closed() {
+            inner.counts.discard_receive(payload);
+            return std::ops::ControlFlow::Break(());
+        }
+        let result = st.recv(frame);
+        if result.is_err() {
+            inner.counts.discard_receive(payload);
+        }
+        match result {
             Ok(ev) => ev,
+            // A new refusal has no stream entry on which to defer its
+            // reset. Stop the connection instead of silently stranding
+            // the peer's open or storing an unbounded list of responses.
+            Err(MuxStateError::OutboundQueueFull(_)) => return std::ops::ControlFlow::Break(()),
             // Per-stream frame errors are non-fatal: the state machine has
             // already queued any Reset. Foreign-id / over-send are handled
             // this way too; the connection survives, the stream is reset.
@@ -633,6 +918,9 @@ fn handle_frame(
             Err(_) => {
                 let closed = st.stream_state(sid).is_none();
                 drop(st);
+                // The state machine may have queued a Reset. Normal data,
+                // including partial reads, does not require a writer pass.
+                inner.writer_wake.notify_one();
                 if closed {
                     fault_stream(inner, sid, 0xFF);
                 }
@@ -642,12 +930,17 @@ fn handle_frame(
     };
     match ev {
         MuxEvent::Incoming { stream_id, target } => {
-            let sh = Arc::new(StreamShared::new(stream_id, inner.policy.initial_window));
-            inner
-                .streams
-                .lock()
-                .expect("streams lock")
-                .insert(stream_id, Arc::clone(&sh));
+            let sh = Arc::new(StreamShared::new(
+                stream_id,
+                inner.policy.initial_window,
+                Arc::clone(&inner.counts),
+            ));
+            let mut streams = inner.streams.lock().expect("streams lock");
+            if inner.is_closed() {
+                return std::ops::ControlFlow::Break(());
+            }
+            streams.insert(stream_id, Arc::clone(&sh));
+            drop(streams);
             let incoming = IncomingStream {
                 inner: Arc::clone(inner),
                 shared: sh,
@@ -670,6 +963,10 @@ fn handle_frame(
             }
         }
         MuxEvent::Data { stream_id, body } => {
+            // An empty payload consumes no credit and delivers no bytes.
+            if body.is_empty() {
+                return Continue(());
+            }
             let sh = inner
                 .streams
                 .lock()
@@ -683,6 +980,8 @@ fn handle_frame(
                 if let Some(w) = inb.read_waker.take() {
                     w.wake();
                 }
+            } else {
+                inner.counts.discard_receive(payload);
             }
         }
         MuxEvent::WindowUpdate { .. } => {
@@ -699,6 +998,9 @@ fn handle_frame(
             if let Some(sh) = sh {
                 let mut inb = sh.inb.lock().expect("inb lock");
                 inb.eof = true;
+                if inb.buffered == 0 {
+                    inb.extra = None;
+                }
                 if let Some(w) = inb.read_waker.take() {
                     w.wake();
                 }
@@ -753,12 +1055,17 @@ fn fault_stream(inner: &Arc<ConnInner>, stream_id: u32, code: u8) {
             if inb.reset.is_none() {
                 inb.reset = Some(code);
             }
+            if inb.buffered == 0 {
+                inb.extra = None;
+            }
             if let Some(w) = inb.read_waker.take() {
                 w.wake();
             }
         }
         let mut ob = sh.out.lock().expect("out lock");
         ob.closed = true;
+        inner.counts.discard_send(ob.buf.len());
+        ob.buf = VecDeque::new();
         if let Some(w) = ob.write_waker.take() {
             w.wake();
         }
@@ -774,21 +1081,29 @@ async fn writer_task<W>(inner: Arc<ConnInner>, mut wr: W)
 where
     W: AsyncWrite + Unpin,
 {
+    let mut out_bytes = Vec::new();
     'writer: loop {
         inner.writer_wake.notified().await;
         loop {
             if inner.is_closed() {
                 break 'writer;
             }
-            let out_bytes = drain_pass(&inner);
+            let data = drain_pass_into(&inner, &mut out_bytes);
             if out_bytes.is_empty() {
                 break;
             }
-            if wr.write_all(&out_bytes).await.is_err() {
-                break 'writer;
-            }
-            if wr.flush().await.is_err() {
-                break 'writer;
+            // No suspension between dequeuing a batch and installing its
+            // accounting guard. Task cancellation drops the guard on exit.
+            if inner
+                .counts
+                .write_batch(&mut wr, &out_bytes, data)
+                .await
+                .is_err()
+                || wr.flush().await.is_err()
+            {
+                // A failed carrier can block indefinitely in shutdown.
+                close_connection(&inner);
+                return;
             }
             // Let newly woken app streams enqueue before choosing the next
             // bounded batch; otherwise a ready carrier can be filled with a
@@ -802,7 +1117,7 @@ where
 
 /// One writer pass: push staged app bytes through the credit window, emit
 /// half-closes, prune dead streams, and serialize all queued frames.
-fn drain_pass(inner: &Arc<ConnInner>) -> Vec<u8> {
+fn drain_pass_into(inner: &Arc<ConnInner>, bytes: &mut Vec<u8>) -> usize {
     let mut st = inner.state.lock().expect("state lock");
     let streams: Vec<Arc<StreamShared>> = inner
         .streams
@@ -827,17 +1142,15 @@ fn drain_pass(inner: &Arc<ConnInner>) -> Vec<u8> {
                 }
             }
         }
-        // Half-close once the staging buffer is fully flushed.
-        if ob.ending && ob.buf.is_empty() && !ob.ended_sent {
-            // A partially drained outbound queue can be full. Keep EndLocal
-            // pending in that case, so the next batch retries it after freeing
-            // a slot; treating QueueFull as sent would silently lose the FIN.
-            if !matches!(
-                st.end_local(sh.id),
-                Err(MuxStateError::OutboundQueueFull(_))
-            ) {
-                ob.ended_sent = true;
-            }
+        // A full queue can defer both BeginOk and EndLocal. Only a successful
+        // transition means the FIN was enqueued after the acknowledgement.
+        let sent_fin =
+            ob.ending && ob.buf.is_empty() && !ob.ended_sent && st.end_local(sh.id).is_ok();
+        if sent_fin {
+            ob.ended_sent = true;
+            // Keep the reader alive without retaining a write buffer
+            // that cannot be used again after this half-close.
+            ob.buf = VecDeque::new();
         }
         // Wake a writer blocked on a full staging buffer.
         if ob.buf.len() < sh.window as usize {
@@ -851,29 +1164,54 @@ fn drain_pass(inner: &Arc<ConnInner>) -> Vec<u8> {
                 w.wake();
             }
         }
-    }
-    // Prune streams the state machine has retired (fully closed). Their
-    // handles keep their own Arc, so already-buffered inbound stays readable.
-    {
-        let mut map = inner.streams.lock().expect("streams lock");
-        map.retain(|id, _| st.stream_state(*id).is_some());
+        // Only prune streams closed by this writer. For reset or peer EOF
+        // the reader still has to wake the local handle.
+        if sent_fin && st.stream_state(sh.id).is_none() {
+            drop(ob);
+            inner.streams.lock().expect("streams lock").remove(&sh.id);
+        }
     }
     // Leave uncommitted frames in the state machine. A stream arriving while
     // this batch is in the carrier can participate in the next DRR ordering.
+    let was_full = st.pending_outbound_len() == inner.policy.max_pending_outbound;
     let frames = st.pending_outbound_bounded(crate::frame::MAX_MUX_FRAME_LEN);
-    drop(st);
-    let mut bytes = Vec::new();
-    for f in frames {
-        bytes.extend_from_slice(&f.encode());
+    // A dropped handle can no longer drive a retry. Give decisions priority
+    // over newly staged data, using only slots released by this batch.
+    st.retry_decisions();
+    // A full queue can defer a WindowUpdate until the peer is out of
+    // credit, so there may never be another read to trigger a grant.
+    // Reuse the slots just freed before staging more data. The writer
+    // already runs another pass after sending this nonempty batch.
+    if was_full {
+        for sh in &streams {
+            if st.pending_outbound_len() == inner.policy.max_pending_outbound {
+                break;
+            }
+            sh.grant_consumed(&mut st, inner.receive_reserve.as_ref());
+        }
     }
-    bytes
+    drop(st);
+    bytes.clear();
+    bytes.reserve(frames.iter().map(MuxFrame::wire_size).sum());
+    let mut payload = 0;
+    for f in frames {
+        payload += data_len(&f);
+        f.append_to(bytes);
+    }
+    payload
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    fn drain_pass(inner: &Arc<ConnInner>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        drain_pass_into(inner, &mut bytes);
+        bytes
+    }
     fn pair(policy: MuxPolicy) -> (MuxConnection, MuxAcceptor, MuxConnection, MuxAcceptor) {
         let (a, b) = tokio::io::duplex(64 * 1024);
         let (ca, aa) = MuxConnection::new(a, StreamRole::Initiator, policy.clone());
@@ -910,6 +1248,300 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[tokio::test]
+    async fn cancelling_before_writer_runs_releases_the_only_slot() {
+        let policy = MuxPolicy {
+            max_concurrent_streams: 1,
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let (ca, _aa, cb, mut ab) = pair(policy);
+        for _ in 0..1000 {
+            let mut opening = Box::pin(ca.open(dom("cancel.example", 80)));
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(opening.as_mut().poll(cx).is_pending()))
+                    .await
+            );
+            assert_eq!(ca.queue_usage().pending_frames, 1);
+            let pending = ca.byte_usage();
+            assert_eq!(
+                pending.frame_queue_bytes,
+                crate::MUX_HEADER_LEN + dom("cancel.example", 80).wire_len()
+            );
+            assert_eq!(pending.frame_queue_data, 0);
+            drop(opening);
+            assert_eq!(ca.open_stream_count(), 0);
+            assert_eq!(ca.queue_usage().pending_frames, 0);
+            assert_eq!(ca.byte_usage(), ByteUsage::default());
+            assert!(ca.inner.open_waiters.lock().unwrap().is_empty());
+            assert!(ca.inner.streams.lock().unwrap().is_empty());
+        }
+        assert_eq!(ca.queue_usage().cancelled_opens, 1000);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (local, _peer) = tokio::join!(ca.open(dom("next.example", 80)), async {
+                let incoming = ab.accept().await.unwrap();
+                assert_eq!(incoming.target(), &dom("next.example", 80));
+                incoming.accept()
+            });
+            let _stream = local.unwrap();
+            assert_eq!(cb.open_stream_count(), 1);
+        })
+        .await
+        .expect("new open after cancellations");
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_delivery_retires_both_streams() {
+        let (ca, _aa, cb, mut ab) = pair(MuxPolicy::default());
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for ack in [false, true] {
+                let mut opening = Box::pin(ca.open(dom("cancel.example", 80)));
+                let incoming = tokio::select! {
+                    res = &mut opening => panic!("premature open: {res:?}"),
+                    incoming = ab.accept() => incoming.unwrap(),
+                };
+                // The receiver of the acknowledgement can be cancelled before
+                // it is polled again, even after the sender has been removed.
+                let _peer = if ack {
+                    let mut peer = incoming.accept();
+                    peer.write_all(b"hello").await.unwrap();
+                    while ca.queue_usage().receive_bytes != 5 {
+                        tokio::task::yield_now().await;
+                    }
+                    assert!(ca.inner.open_waiters.lock().unwrap().is_empty());
+                    assert_eq!(ca.byte_usage().receive_discarded, 0);
+                    Some(peer)
+                } else {
+                    None
+                };
+                drop(opening);
+                assert!(ca.inner.open_waiters.lock().unwrap().is_empty());
+                assert_eq!(ca.open_stream_count(), 0);
+                let usage = ca.byte_usage();
+                assert_eq!(usage.stream_read, 0);
+                assert_eq!(usage.data_read, if ack { 5 } else { 0 });
+                assert_eq!(usage.receive_discarded, usage.data_read);
+                while cb.open_stream_count() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+        })
+        .await
+        .expect("reset after cancellation");
+    }
+
+    #[tokio::test]
+    async fn dropped_stream_retries_reset_after_the_last_frame() {
+        let (ca, stream, mut peer) = stream_with_full_queues().await;
+        drop(stream);
+        assert_eq!(ca.queue_usage().pending_frames, 1);
+        assert_eq!(ca.queue_usage().deferred_controls, 1);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut payload = Vec::new();
+            let err = peer.read_to_end(&mut payload).await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+            assert_eq!(payload, b"x");
+        })
+        .await
+        .expect("queued data followed by reset");
+        assert_eq!(ca.open_stream_count(), 0);
+        assert_eq!(ca.queue_usage().deferred_controls, 0);
+        assert_eq!(ca.queue_usage().control_deferrals, 1);
+    }
+
+    #[tokio::test]
+    async fn deferred_accept_precedes_empty_half_close() {
+        let policy = MuxPolicy {
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let (ca, _aa, cb, mut ab) = pair(policy);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (sibling, filler) = tokio::join!(ca.open(dom("first.example", 80)), async {
+                ab.accept().await.unwrap().accept()
+            });
+            let _sibling = sibling.unwrap();
+            let (opened, _peer) = tokio::join!(ca.open(dom("next.example", 80)), async {
+                let incoming = ab.accept().await.unwrap();
+                cb.inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .send_data(filler.id(), b"x")
+                    .unwrap();
+                let mut peer = incoming.accept();
+                assert_eq!(cb.queue_usage().deferred_controls, 1);
+                peer.shutdown().await.unwrap();
+                peer
+            });
+            let mut stream = opened.unwrap();
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            assert_eq!(cb.queue_usage().deferred_controls, 0);
+            assert_eq!(cb.queue_usage().control_deferrals, 1);
+        })
+        .await
+        .expect("deferred acknowledgement followed by EOF");
+    }
+
+    #[tokio::test]
+    async fn cancelled_begin_frees_a_slot_for_a_deferred_refusal() {
+        let policy = MuxPolicy {
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let (ca, _aa, cb, mut ab) = pair(policy);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(ca.open(dom("request.example", 80)), async {
+                let incoming = ab.accept().await.unwrap();
+                let mut pending = Box::pin(cb.open(dom("withdraw.example", 80)));
+                assert!(
+                    std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending()))
+                        .await
+                );
+                incoming.reject(0x12);
+                assert_eq!(cb.queue_usage().deferred_controls, 1);
+                drop(pending);
+                assert_eq!(cb.queue_usage().deferred_controls, 0);
+                assert_eq!(cb.queue_usage().pending_frames, 1);
+            });
+            assert!(matches!(result, Err(MuxConnError::Rejected(0x12))));
+            assert_eq!(cb.open_stream_count(), 0);
+        })
+        .await
+        .expect("refusal delivered without another wake");
+    }
+
+    #[tokio::test]
+    async fn half_close_releases_staging_without_losing_response() {
+        let (ca, _aa, _cb, mut ab) = pair(MuxPolicy::default());
+        let (opened, mut peer) = tokio::join!(ca.open(dom("reply.example", 80)), async {
+            ab.accept().await.unwrap().accept()
+        });
+        let mut stream = opened.unwrap();
+        let data = vec![42; DEFAULT_INITIAL_WINDOW as usize];
+        stream.write_all(&data).await.unwrap();
+        assert!(ca.queue_usage().send_capacity >= data.len());
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            stream.shutdown().await.unwrap();
+            assert_eq!(ca.open_stream_count(), 1);
+            assert_eq!(ca.queue_usage().send_capacity, 0);
+            assert_eq!(
+                stream.write(b"late").await.unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            let mut body = Vec::new();
+            peer.read_to_end(&mut body).await.unwrap();
+            assert_eq!(body, data);
+            peer.write_all(b"ok").await.unwrap();
+            let mut reply = [0; 2];
+            stream.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"ok");
+        })
+        .await
+        .expect("response on half-closed stream");
+    }
+
+    #[tokio::test]
+    async fn saturated_refusal_has_no_unbounded_side_queue() {
+        let policy = MuxPolicy {
+            max_concurrent_streams: 1,
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let (ca, _aa, _cb, _ab) = pair(policy);
+        let mut opening = Box::pin(ca.open(dom("occupied.example", 80)));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(opening.as_mut().poll(cx).is_pending())).await
+        );
+        let (accept_tx, _accept_rx) = mpsc::unbounded_channel();
+        let request = MuxFrame::new(
+            1,
+            crate::MuxCmd::Begin,
+            dom("limit.example", 80).encode().unwrap(),
+        )
+        .unwrap();
+        assert!(handle_frame(&ca.inner, &accept_tx, request).is_break());
+        assert_eq!(ca.queue_usage().deferred_controls, 0);
+        assert_eq!(ca.queue_usage().pending_frames, 1);
+        ca.close();
+        assert!(matches!(opening.await, Err(MuxConnError::Closed)));
+        assert_eq!(ca.queue_usage(), QueueUsage::default());
+    }
+
+    #[tokio::test]
+    async fn withdrawing_a_begin_restores_credit_for_a_sibling() {
+        let policy = MuxPolicy {
+            initial_window: 8,
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let (ca, _aa, _cb, mut ab) = pair(policy);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (opened, mut peer) = tokio::join!(ca.open(dom("data.example", 80)), async {
+                ab.accept().await.unwrap().accept()
+            });
+            let mut stream = opened.unwrap();
+            peer.write_all(b"abcdefgh").await.unwrap();
+            wait_for_window(&stream).await;
+            let mut opening = Box::pin(ca.open(dom("cancel.example", 80)));
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(opening.as_mut().poll(cx).is_pending()))
+                    .await
+            );
+            let mut first = [0; 8];
+            stream.read_exact(&mut first).await.unwrap();
+            assert_eq!(&first, b"abcdefgh");
+            assert_eq!(stream.shared.inb.lock().unwrap().unacked, 8);
+            drop(opening);
+            assert_eq!(stream.shared.inb.lock().unwrap().unacked, 0);
+            peer.write_all(b"next").await.unwrap();
+            let mut more = [0; 4];
+            stream.read_exact(&mut more).await.unwrap();
+            assert_eq!(&more, b"next");
+        })
+        .await
+        .expect("credit restored after withdrawing the only frame");
+    }
+
+    #[tokio::test]
+    async fn connection_close_discards_pending_frames_and_decisions() {
+        let (ca, stream, _peer) = stream_with_full_queues().await;
+        drop(stream);
+        assert_eq!(ca.queue_usage().deferred_controls, 1);
+        ca.close();
+        assert_eq!(ca.open_stream_count(), 0);
+        assert_eq!(
+            ca.queue_usage(),
+            QueueUsage {
+                control_deferrals: 1,
+                ..QueueUsage::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn sample_counts_allocations_until_last_byte_is_read() {
+        let (ca, mut stream, _peer) = stream_with_full_queues().await;
+        let before = ca.queue_usage();
+        assert_eq!(before.receive_bytes, 8);
+        assert!(before.receive_capacity >= 8);
+        assert_eq!(before.pending_frames, 1);
+        let mut prefix = [0; 3];
+        stream.read_exact(&mut prefix).await.unwrap();
+        assert_eq!(&prefix, b"abc");
+        let partial = ca.queue_usage();
+        assert_eq!(partial.receive_bytes, 5);
+        assert_eq!(partial.receive_capacity, before.receive_capacity);
+        let mut rest = [0; 5];
+        stream.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"defgh");
+        assert_eq!(ca.queue_usage().receive_capacity, 0);
+        stream.write_all(b"hi").await.unwrap();
+        let queued = ca.queue_usage();
+        assert_eq!(queued.send_bytes, 2);
+        assert!(queued.send_capacity >= queued.send_bytes);
     }
 
     #[tokio::test]
@@ -989,6 +1621,277 @@ mod tests {
         assert_eq!(got, b"payload");
     }
 
+    async fn wait_for_window(stream: &MuxStream) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while stream.shared.inb.lock().unwrap().buffered != stream.shared.window as usize {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("peer did not deliver a full window");
+    }
+
+    async fn stream_with_full_queues() -> (MuxConnection, MuxStream, MuxStream) {
+        let policy = MuxPolicy {
+            initial_window: 8,
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let (ca, _aa, _cb, mut ab) = pair(policy);
+        let (opened, mut peer) = tokio::join!(ca.open(dom("queue.example", 80)), async {
+            ab.accept().await.expect("incoming stream").accept()
+        });
+        let stream = opened.expect("open");
+        peer.write_all(b"abcdefgh").await.unwrap();
+        wait_for_window(&stream).await;
+
+        // Fill the only outbound slot. Buffered reads are immediately ready
+        // on this single-threaded runtime, so grants hit the full queue.
+        {
+            let mut st = ca.inner.state.lock().unwrap();
+            assert_eq!(st.send_data(stream.id(), b"x").unwrap(), 1);
+        }
+        (ca, stream, peer)
+    }
+
+    #[tokio::test]
+    async fn reserve_is_rebalanced_after_growth_and_released_on_drained_eof() {
+        async fn send_bodies(sender: &mut MuxStream, receiver: &mut MuxStream, bodies: usize) {
+            let payload = vec![0x39; bodies * crate::frame::MAX_MUX_FRAME_BODY];
+            let mut delivered = vec![0; payload.len()];
+            let (sent, read) = tokio::join!(
+                sender.write_all(&payload),
+                receiver.read_exact(&mut delivered)
+            );
+            sent.unwrap();
+            read.unwrap();
+            assert!(payload == delivered);
+        }
+        let (a, b) = tokio::io::duplex(4096);
+        let (client, _) =
+            MuxConnection::with_receive_reserve(a, StreamRole::Initiator, MuxPolicy::default());
+        let (bridge, mut acc) = MuxConnection::new(b, StreamRole::Responder, MuxPolicy::default());
+        let pool = client.inner.receive_reserve.as_ref().unwrap();
+        let (a, mut a_tx) = tokio::join!(client.open(dom("bulk.example", 80)), async {
+            acc.accept().await.unwrap().accept()
+        });
+        let (b, mut b_tx) = tokio::join!(client.open(dom("second.example", 80)), async {
+            acc.accept().await.unwrap().accept()
+        });
+        let (mut a_rx, mut b_rx) = (a.unwrap(), b.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            send_bodies(&mut a_tx, &mut a_rx, 2).await;
+            assert_eq!(pool.available_permits(), 2);
+            send_bodies(&mut a_tx, &mut a_rx, 2).await;
+            assert_eq!(pool.available_permits(), 0, "idle stream is not demand");
+
+            // B can proceed at the default window even with no loans left.
+            // A then withholds one full window from its next grant to make
+            // room for B. No advertised credit is revoked.
+            send_bodies(&mut b_tx, &mut b_rx, 2).await;
+            assert_eq!(pool.available_permits(), 0);
+            send_bodies(&mut a_tx, &mut a_rx, 8).await;
+            assert_eq!(pool.available_permits(), 1);
+            send_bodies(&mut b_tx, &mut b_rx, 2).await;
+            assert_eq!(pool.available_permits(), 0);
+            b_tx.shutdown().await.unwrap();
+            assert_eq!(b_rx.read(&mut [0]).await.unwrap(), 0);
+            assert_eq!(pool.available_permits(), 1);
+
+            // Keep both stream handles open. A can use the freed capacity.
+            send_bodies(&mut a_tx, &mut a_rx, 6).await;
+            assert_eq!(pool.available_permits(), 0);
+        })
+        .await
+        .expect("receive credit stalled under contention");
+        client.close();
+        bridge.close();
+    }
+
+    #[tokio::test]
+    async fn many_controls_followed_by_a_split_maximum_data_frame() {
+        use crate::frame::{MuxCmd, MAX_MUX_FRAME_BODY};
+        let (a, mut peer) = tokio::io::duplex(65536);
+        let (client, mut acc) = MuxConnection::new(a, StreamRole::Responder, MuxPolicy::default());
+        let id = 2;
+        let begin =
+            MuxFrame::new(id, MuxCmd::Begin, dom("bulk.example", 80).encode().unwrap()).unwrap();
+        peer.write_all(&begin.encode()).await.unwrap();
+        let mut stream = acc.accept().await.unwrap().accept();
+        let mut batch = Vec::new();
+        let update = MuxFrame::new(id, MuxCmd::WindowUpdate, 1u32.to_be_bytes().to_vec()).unwrap();
+        for _ in 0..512 {
+            update.append_to(&mut batch);
+        }
+        let body: Vec<u8> = (0..251).cycle().take(MAX_MUX_FRAME_BODY).collect();
+        MuxFrame::new(id, MuxCmd::Data, body.clone())
+            .unwrap()
+            .append_to(&mut batch);
+        MuxFrame::new(id, MuxCmd::EndLocal, vec![])
+            .unwrap()
+            .append_to(&mut batch);
+        peer.write_all(&batch).await.unwrap();
+        let mut result = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            stream.read_to_end(&mut result),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result == body);
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn receive_reserve_is_bounded_shared_and_released_with_streams() {
+        let policy = MuxPolicy {
+            initial_window: 8,
+            ..MuxPolicy::default()
+        };
+        let (a, b) = tokio::io::duplex(1024);
+        let (client, _) =
+            MuxConnection::with_receive_reserve(a, StreamRole::Initiator, policy.clone());
+        let (_bridge, mut acc) = MuxConnection::new(b, StreamRole::Responder, policy);
+        let pool = client.inner.receive_reserve.as_ref().unwrap();
+        let mut streams = Vec::new();
+        for i in 0..4 {
+            let (opened, mut sender) = tokio::join!(client.open(dom("bulk.example", 80)), async {
+                acc.accept().await.unwrap().accept()
+            });
+            let mut receiver = opened.unwrap();
+            sender.write_all(b"abcdefgh").await.unwrap();
+            let mut buf = [0; 8];
+            receiver.read_exact(&mut buf[..4]).await.unwrap();
+            assert_eq!(pool.available_permits(), 3usize.saturating_sub(i));
+            receiver.read_exact(&mut buf[4..]).await.unwrap();
+            assert_eq!(&buf, b"abcdefgh");
+            assert_eq!(pool.available_permits(), 3usize.saturating_sub(i + 1));
+            streams.push((sender, receiver));
+        }
+        // The fourth stream still carries data at baseline credit when all
+        // reserve is in use. The other side has no reserve support enabled.
+        let (mut sender, mut receiver) = streams.pop().unwrap();
+        let payload = [42; 96];
+        let mut received = [0; 96];
+        let (sent, read) = tokio::join!(
+            sender.write_all(&payload),
+            receiver.read_exact(&mut received)
+        );
+        sent.unwrap();
+        read.unwrap();
+        assert_eq!(received, payload);
+        assert_eq!(pool.available_permits(), 0);
+        drop(streams.pop());
+        assert_eq!(pool.available_permits(), 1);
+        // A stream previously at the baseline can acquire released capacity.
+        sender.write_all(b"more").await.unwrap();
+        receiver.read_exact(&mut received[..4]).await.unwrap();
+        assert_eq!(&received[..4], b"more");
+        assert_eq!(pool.available_permits(), 0);
+        client.close();
+        assert_eq!(
+            pool.available_permits(),
+            0,
+            "open handles still own their buffers"
+        );
+        drop(streams);
+        assert_eq!(pool.available_permits(), 2);
+        drop(receiver);
+        assert_eq!(pool.available_permits(), 3);
+    }
+
+    #[test]
+    fn a_deferred_grant_cannot_leak_reserve_or_issue_it_twice() {
+        let policy = MuxPolicy {
+            initial_window: 8,
+            max_pending_outbound: 1,
+            ..MuxPolicy::default()
+        };
+        let mut st = MuxState::new(StreamRole::Initiator, policy);
+        let id = st.open_local(dom("test.example", 80)).unwrap().raw();
+        st.pending_outbound();
+        st.recv(MuxFrame::new(id, crate::frame::MuxCmd::BeginOk, vec![]).unwrap())
+            .unwrap();
+        st.recv(MuxFrame::new(id, crate::frame::MuxCmd::Data, vec![0; 8]).unwrap())
+            .unwrap();
+        let sh = StreamShared::new(id, 8, Arc::default());
+        let pool = Arc::new(Semaphore::new(3));
+        {
+            let mut inb = sh.inb.lock().unwrap();
+            inb.consumed = 8;
+            inb.unacked = 8;
+        }
+        assert_eq!(st.send_data(id, b"x").unwrap(), 1);
+        sh.grant_consumed(&mut st, Some(&pool));
+        assert_eq!(pool.available_permits(), 3);
+        assert_eq!(sh.inb.lock().unwrap().unacked, 8);
+        st.pending_outbound();
+        sh.grant_consumed(&mut st, Some(&pool));
+        sh.grant_consumed(&mut st, Some(&pool));
+        let frames = st.pending_outbound();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].body, 16u32.to_be_bytes());
+        assert_eq!(pool.available_permits(), 2);
+        st.recv(MuxFrame::new(id, crate::frame::MuxCmd::Data, vec![0; 16]).unwrap())
+            .unwrap();
+        assert!(st
+            .recv(MuxFrame::new(id, crate::frame::MuxCmd::Data, vec![0]).unwrap())
+            .is_err());
+        drop(sh);
+        assert_eq!(pool.available_permits(), 3);
+    }
+
+    #[tokio::test]
+    async fn window_update_retries_after_a_full_queue_without_another_read() {
+        let (_ca, mut stream, mut peer) = stream_with_full_queues().await;
+        let mut first = [0; 8];
+        stream.read_exact(&mut first[..4]).await.unwrap();
+        stream.read_exact(&mut first[4..]).await.unwrap();
+        assert_eq!(&first, b"abcdefgh");
+        assert_eq!(stream.inner.state.lock().unwrap().pending_outbound_len(), 1);
+
+        // No further application reads, writes or flushes on this side.
+        // Only the writer's retry can restore the peer's entire window.
+        peer.write_all(b"ijklmnop").await.unwrap();
+        wait_for_window(&stream).await;
+        let mut second = [0; 8];
+        stream.read_exact(&mut second).await.unwrap();
+        assert_eq!(&second, b"ijklmnop");
+        let mut reverse = [0];
+        peer.read_exact(&mut reverse).await.unwrap();
+        assert_eq!(&reverse, b"x");
+    }
+
+    #[tokio::test]
+    async fn window_update_retry_respects_threshold_and_grants_consumed_bytes_once() {
+        let (_ca, mut stream, _peer) = stream_with_full_queues().await;
+        let mut data = [0; 7];
+        stream.read_exact(&mut data[..3]).await.unwrap();
+        // Free the slot with only three of eight bytes consumed.
+        assert!(!drain_pass(&stream.inner).is_empty());
+        assert!(drain_pass(&stream.inner).is_empty(), "premature grant");
+
+        // Fill it again. Two reads cross the threshold and add to the
+        // deferred grant. One byte remains unread and must stay uncredited.
+        {
+            let mut st = stream.inner.state.lock().unwrap();
+            assert_eq!(st.send_data(stream.id(), b"y").unwrap(), 1);
+        }
+        stream.read_exact(&mut data[3..5]).await.unwrap();
+        stream.read_exact(&mut data[5..]).await.unwrap();
+        assert_eq!(&data, b"abcdefg");
+        let (queued, _) = MuxFrame::decode_one(&drain_pass(&stream.inner)).unwrap();
+        assert_eq!(queued.body, b"y");
+        let batch = drain_pass(&stream.inner);
+        let (grant, consumed) = MuxFrame::decode_one(&batch).unwrap();
+        assert_eq!(consumed, batch.len());
+        assert_eq!(grant.command, crate::frame::MuxCmd::WindowUpdate);
+        assert_eq!(grant.stream_id, stream.id());
+        assert_eq!(grant.body, 7u32.to_be_bytes());
+        assert!(drain_pass(&stream.inner).is_empty(), "duplicate grant");
+    }
+
     #[tokio::test]
     async fn writer_reorders_late_interactive_data_before_bulk_tail() {
         struct Gate {
@@ -1040,6 +1943,8 @@ mod tests {
             assert_eq!(state.send_data(bulk, &body).unwrap(), body.len());
         }
         let inner = Arc::new(ConnInner {
+            counts: Arc::default(),
+            receive_reserve: None,
             state: Mutex::new(state),
             streams: Mutex::new(HashMap::new()),
             open_waiters: Mutex::new(HashMap::new()),

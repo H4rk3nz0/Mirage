@@ -23,7 +23,7 @@
 //!
 //! The MAC's auth key is derived from the X25519 ECDH of the client's ephemeral
 //! key against the **bridge's static key**. That static key's PUBLIC half rides
-//! in the signed [`Announcement`](mirage_discovery::wire::Announcement) that is
+//! in the signed `mirage_discovery::wire::Announcement` that is
 //! broadcast on public discovery channels (Nostr, DNS-TXT, CT). A censor who
 //! scrapes one announcement therefore learns everything needed to forge a valid
 //! probe and CONFIRM, via active probing, that a suspected IP is a Mirage bridge.

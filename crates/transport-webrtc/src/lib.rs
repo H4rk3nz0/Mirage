@@ -70,11 +70,10 @@ pub const DEFAULT_DATACHANNEL_LABEL: &str = "data";
 #[derive(Debug, Clone)]
 pub struct WebRtcOperatorConfig {
     /// HTTPS URL of the signaling broker. Both client and bridge exchange SDP
-    /// here (or via any other [`Signaling`](imp::Signaling) implementation).
+    /// here (or via any other [`Signaling`] implementation).
     pub broker_url: String,
-    /// Operator-controlled STUN/TURN servers. Empty = use the built-in default
-    /// STUN (`stun:stun.l.google.com:19302`) - for a bridge with a public IP,
-    /// host candidates alone often suffice and STUN can be dropped entirely.
+    /// Operator-controlled STUN/TURN servers. Empty uses host candidates only
+    /// and does not contact a public STUN service.
     pub ice_servers: Vec<String>,
     /// Data-channel label. Defaults to [`DEFAULT_DATACHANNEL_LABEL`].
     pub datachannel_label: String,
@@ -92,9 +91,9 @@ impl Default for WebRtcOperatorConfig {
 
 /// Client-side WebRTC transport.
 ///
-/// WebRTC dials through a [`Signaling`](imp::Signaling) rendezvous rather than a
+/// WebRTC dials through a [`Signaling`] rendezvous rather than a
 /// bare endpoint, so - like the other self-managed carriers (meek, dnstt) - it
-/// is driven through a dedicated entry point ([`webrtc_dial`](imp::webrtc_dial))
+/// is driven through a dedicated entry point ([`webrtc_dial`])
 /// rather than the generic race. The [`ClientTransport`] impl exists for
 /// registry/name/capability uniformity; its [`dial`](ClientTransport::dial)
 /// returns an explanatory error directing callers to the signaling path.

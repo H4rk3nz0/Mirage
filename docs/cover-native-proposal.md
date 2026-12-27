@@ -2,6 +2,10 @@
 
 Status: design proposal. It has not been implemented or validated. Revised 10 November 2026.
 
+The [11 November successor study](proteus-successor-study.md) develops native
+video/download restoration and service-aware cache selection, tightens the
+commitment and availability analysis, and reviews the live integration limits.
+
 Here “wire entropy masking” means two separate properties: recognizable, valid
 carrier bytes rather than raw ciphertext from byte zero, and a joint flow of
 sizes, directions, timings, connection events, and lifetimes that belongs to

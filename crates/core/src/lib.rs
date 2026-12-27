@@ -37,13 +37,14 @@
 //!
 //! # Usage
 //!
-//! ```ignore
-//! use mirage_core::{MirageCore, MirageConfig};
+//! ```no_run
+//! use mirage_core::{CoreError, MirageConfig, MirageCore, MirageTunnel};
 //!
-//! let config = MirageConfig::from_invite_text("mirage://...")?;
-//! let core = MirageCore::new(config);
-//! let tunnel = core.open_tunnel().await?;
-//! // tunnel: AsyncRead + AsyncWrite - drive it from any tokio task.
+//! async fn connect(invite: &str) -> Result<MirageTunnel, CoreError> {
+//!     let config = MirageConfig::from_invite_text(invite)?;
+//!     let core = MirageCore::new(config);
+//!     core.open_tunnel().await
+//! }
 //! ```
 //!
 //! # Not yet wired in THIS facade (tracked for later iterations)

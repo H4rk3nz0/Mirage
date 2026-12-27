@@ -3,7 +3,7 @@
 //! Always compiled - `mainline` is a hard dependency of this crate and this
 //! module is `pub mod` unconditionally (there is no `mainline` feature flag; an
 //! earlier version of this note claimed one). Implements [`DhtClient`] so it
-//! slots into a [`DhtChannel`] - no changes to the upper layers.
+//! slots into a [`crate::DhtChannel`] - no changes to the upper layers.
 //!
 //! # Bootstrap
 //!

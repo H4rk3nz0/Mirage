@@ -1,0 +1,487 @@
+{
+  "schema_version": 4,
+  "test_sha256": "18779dfb150df2a12db470e65799a15cf84766e297d7d716633e8c106c2cb1d0",
+  "windows_build": 29648,
+  "warmup_cycles_each": 1,
+  "samples": [
+    {
+      "scheduled_s": 0,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 9
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 12
+      }
+    },
+    {
+      "scheduled_s": 1,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 1028
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 1029
+      }
+    },
+    {
+      "scheduled_s": 3,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 3018
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 3019
+      }
+    },
+    {
+      "scheduled_s": 6,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 6017
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 6019
+      }
+    },
+    {
+      "scheduled_s": 10,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 10017
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 10018
+      }
+    },
+    {
+      "scheduled_s": 20,
+      "phase": "settling",
+      "idle": {
+        "handles": 142,
+        "threads": 6,
+        "elapsed_ms": 20010
+      },
+      "restart": {
+        "handles": 142,
+        "threads": 5,
+        "elapsed_ms": 20011
+      }
+    },
+    {
+      "scheduled_s": 30,
+      "phase": "settling",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 30013
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 30015
+      }
+    },
+    {
+      "scheduled_s": 45,
+      "phase": "settling",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 45016
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 45017
+      }
+    },
+    {
+      "scheduled_s": 60,
+      "phase": "settling",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 60018
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 60019
+      }
+    },
+    {
+      "scheduled_s": 70,
+      "phase": "baseline",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 70004,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 70009
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 70011,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 70011
+      }
+    },
+    {
+      "scheduled_s": 75,
+      "phase": "baseline",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 75019,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 75020
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 75021,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 75022
+      }
+    },
+    {
+      "scheduled_s": 80,
+      "phase": "baseline",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 80006,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 80007
+      },
+      "restart": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 80008,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 80008
+      }
+    },
+    {
+      "scheduled_s": 90,
+      "phase": "work",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 90027
+      },
+      "restart": {
+        "handles": 159,
+        "threads": 9,
+        "elapsed_ms": 90028
+      }
+    },
+    {
+      "scheduled_s": 105,
+      "phase": "work",
+      "idle": {
+        "handles": 143,
+        "threads": 6,
+        "elapsed_ms": 105033
+      },
+      "restart": {
+        "handles": 159,
+        "threads": 9,
+        "elapsed_ms": 105034
+      }
+    },
+    {
+      "scheduled_s": 120,
+      "phase": "work",
+      "idle": {
+        "handles": 143,
+        "threads": 5,
+        "elapsed_ms": 120013
+      },
+      "restart": {
+        "handles": 152,
+        "threads": 8,
+        "elapsed_ms": 120017
+      }
+    },
+    {
+      "scheduled_s": 135,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 135017
+      },
+      "restart": {
+        "handles": 159,
+        "threads": 8,
+        "elapsed_ms": 135021
+      }
+    },
+    {
+      "scheduled_s": 150,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 150010
+      },
+      "restart": {
+        "handles": 144,
+        "threads": 6,
+        "elapsed_ms": 150018
+      }
+    },
+    {
+      "scheduled_s": 165,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 165017
+      },
+      "restart": {
+        "handles": 144,
+        "threads": 6,
+        "elapsed_ms": 165018
+      }
+    },
+    {
+      "scheduled_s": 180,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 3,
+        "elapsed_ms": 180006
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 180007
+      }
+    },
+    {
+      "scheduled_s": 195,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 195003
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 195005
+      }
+    },
+    {
+      "scheduled_s": 210,
+      "phase": "work",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 210006
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 210007
+      }
+    },
+    {
+      "scheduled_s": 240,
+      "phase": "final",
+      "idle": {
+        "handles": 141,
+        "threads": 3,
+        "elapsed_ms": 240006,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 18,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 240006
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 240007,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 20,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 240008
+      }
+    },
+    {
+      "scheduled_s": 245,
+      "phase": "final",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 245018,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 18,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 245019
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 245021,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 20,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 245021
+      }
+    },
+    {
+      "scheduled_s": 250,
+      "phase": "final",
+      "idle": {
+        "handles": 141,
+        "threads": 4,
+        "elapsed_ms": 250010,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 18,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 250010
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 5,
+        "elapsed_ms": 250013,
+        "by_type": {
+          "other": 107,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 20,
+          "section": 0,
+          "semaphore": 12
+        },
+        "captured_ms": 250013
+      }
+    }
+  ],
+  "outcomes": {
+    "idle": {
+      "sent_ms": 80008,
+      "cycles": 0,
+      "duration_ms": 0,
+      "reader_joins": 0,
+      "validation_joins": 0,
+      "client_reaps": 0,
+      "validation_reaps": 0,
+      "exit_code": 0
+    },
+    "restart": {
+      "sent_ms": 80014,
+      "cycles": 1000,
+      "duration_ms": 55825,
+      "reader_joins": 3000,
+      "validation_joins": 1000,
+      "client_reaps": 1000,
+      "validation_reaps": 1000,
+      "exit_code": 0
+    }
+  },
+  "stage": "completed"
+}

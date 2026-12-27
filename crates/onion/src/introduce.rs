@@ -173,7 +173,7 @@ impl IntroduceCell {
         out.extend_from_slice(&self.service_ed25519_pk);
     }
 
-    /// Encode the full cell body ([`INTRODUCE_BODY_LEN`] bytes).
+    /// Encode the full cell body (`INTRODUCE_BODY_LEN` bytes).
     pub fn encode(&self) -> [u8; INTRODUCE_BODY_LEN] {
         let mut out = [0u8; INTRODUCE_BODY_LEN];
         out[0..32].copy_from_slice(&self.rendezvous_bridge_pk);

@@ -41,7 +41,7 @@
 //! Clients fetch via `info_hash = BLAKE3(b"mirage-onion-desc-v1" ||
 //! service_pk || epoch_be)`.
 //!
-//! # [warn] PARTIAL - protocol complete, drivers not built
+//! # PARTIAL - protocol complete, drivers not built
 //!
 //! Read this before assuming a `.mirage` address resolves to anything.
 //!
@@ -140,7 +140,7 @@
 //!    builds 3-hop circuits, so the mechanism exists; using it is not optional.
 //! 2. **The client and service need an end-to-end layer the rendezvous point
 //!    cannot read.** [`crate::descriptor`] and
-//!    [`mirage_circuit::rendezvous::RendezvousBody`] already carry the service's
+//!    `mirage_circuit::rendezvous::RendezvousBody` already carry the service's
 //!    ephemeral X25519 key to the client for this purpose, and NOTHING consumes
 //!    it yet. Until something does, everything crossing a joined pair is
 //!    readable by the bridge hosting the meeting. The natural answer is to run

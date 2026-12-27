@@ -40,7 +40,7 @@ pub async fn relay_payload_length_classifier() -> AdversaryResult {
     Ok(DetectionVerdict::Defended)
 }
 
-/// Boxed [`Adversary`] wrapper.
+/// Boxed [`Adversary`](crate::Adversary) wrapper.
 pub struct RelayPayloadLengthClassifier;
 
 #[async_trait::async_trait]

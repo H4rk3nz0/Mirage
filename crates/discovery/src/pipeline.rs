@@ -5,7 +5,7 @@
 //!
 //! - [`OperatorPublisher`] - sign an [`Announcement`] or [`Revocation`],
 //!   seal it under the current epoch's key, fan out to every configured
-//!   [`DiscoveryChannel`] via [`DiscoveryRouter`].
+//!   [`crate::channel::DiscoveryChannel`] via [`DiscoveryRouter`].
 //! - [`ClientSubscriber`] - fetch sealed blobs for the current epoch,
 //!   open each with the shared salt, decode as
 //!   `Announcement`/`Revocation`, verify the operator signature, return
@@ -372,7 +372,7 @@ impl ClientSubscriber {
     /// Fetch and verify discovery records for `epoch`.
     ///
     /// Pipeline for each blob returned by the router:
-    /// 1. [`seal::open`] with the per-epoch key -> plaintext (rejects
+    /// 1. [`crate::seal::open`] with the per-epoch key -> plaintext (rejects
     ///    forged blobs; the AEAD tag is the first line of defense).
     /// 2. Decode as `Announcement` OR `Revocation`. Unrecognized
     ///    `doc_type` -> reject.

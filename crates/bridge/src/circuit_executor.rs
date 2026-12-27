@@ -36,7 +36,6 @@ use mirage_circuit::{
     ExtendFinishBody, HandshakeBody, HopEndpoint, HopKeys, CMD_CREATE, CMD_CREATED,
     CMD_CREATED_CONT, CMD_CREATE_CONT, CMD_DESTROY, CMD_EXTEND_FINISH,
 };
-use mirage_crypto::zeroize::Zeroizing;
 use mirage_discovery::replay::SyncReplaySet;
 use mirage_session::{HandshakeResponder, SessionError, TokenVerifier};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
@@ -229,7 +228,7 @@ impl NextHopExecutor for BridgeCircuitExecutor {
     /// RETAINED here in `AwaitMessage3` state so [`Self::verify_extend_finish`]
     /// can run `read_message_3` against that msg-3 and verify the per-hop token
     /// before the circuit is allowed to serve traffic (the state machine gates
-    /// exit/extend on [`BridgeCircuitState::record_token_verified`]). On a direct-
+    /// exit/extend on [`mirage_circuit::bridge_circuit::BridgeCircuitState::record_token_verified`]). On a direct-
     /// client entry session the responder is dropped after msg-2 as before - the
     /// transport handshake already token-authenticated that client.
     async fn perform_handshake(
@@ -260,12 +259,7 @@ impl NextHopExecutor for BridgeCircuitExecutor {
             .write_message_2_for_circuit_hop()
             .map_err(|e| format!("circuit handshake (circ={in_circ_id}): write_msg2: {e}"))?;
 
-        // Zeroize mlkem_ss after use. The binding already captures its
-        // entropy; holding the raw SS post-derive leaks nothing material
-        // but zero-on-drop is defense-in-depth.
-        let mlkem_ss_z = Zeroizing::new(mlkem_ss);
-        let hop_keys =
-            mirage_circuit::derive_hop_keys_from_handshake(&mlkem_ss_z, &circuit_binding);
+        let hop_keys = mirage_circuit::derive_hop_keys_from_handshake(mlkem_ss, &circuit_binding);
 
         // On a relay / extended-hop session, retain the responder (still in
         // AwaitMessage3) so the forthcoming CMD_EXTEND_FINISH msg-3 can be

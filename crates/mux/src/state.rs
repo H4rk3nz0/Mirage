@@ -37,7 +37,7 @@ use crate::frame::{MuxCmd, MuxFrame, MuxFrameError};
 use crate::policy::MuxPolicy;
 use crate::stream::{StreamId, StreamIdAllocator, StreamRole};
 use crate::target::{MuxTarget, TargetError};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use thiserror::Error;
 
 /// Interleave queued frames across streams without changing order within each
@@ -130,6 +130,8 @@ struct Stream {
     /// own send-credit accounting). Tracked so we don't grant
     /// runaway credit.
     recv_window: u32,
+    /// This receive direction has requested a share of the optional reserve.
+    reserve_user: bool,
     /// Target the peer asked to open. Only present on
     /// `SynReceived` so the local side can decide whether to
     /// `accept()` or `reject()`.
@@ -190,6 +192,13 @@ pub enum MuxStateError {
     Internal(&'static str),
 }
 
+/// Decisions that the async API cannot ask its caller to retry.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Decision {
+    Accept,
+    Reset(u8),
+}
+
 /// Connection-level mux state.
 ///
 /// One instance per Mirage session. Threading: NOT thread-safe.
@@ -208,8 +217,15 @@ pub struct MuxState {
     /// an unchanged bulk queue can then pop from the front in O(1) per frame.
     outbound_counts: HashMap<u32, usize>,
     outbound_order_dirty: bool,
+    // At most one decision per live stream, discarded on peer reset. Keep
+    // the stream charged against the cap until its decision can be queued.
+    deferred: BTreeMap<u32, Decision>,
+    pub(crate) control_deferrals: u64,
+    pub(crate) cancelled_opens: u64,
     /// Count of streams currently in any non-Closed state.
     open_count: u32,
+    /// Streams with sustained reads, excluding idle opens and peer EOFs.
+    reserve_users: u32,
 }
 
 impl MuxState {
@@ -223,7 +239,11 @@ impl MuxState {
             outbound: VecDeque::new(),
             outbound_counts: HashMap::new(),
             outbound_order_dirty: false,
+            deferred: BTreeMap::new(),
+            control_deferrals: 0,
+            cancelled_opens: 0,
             open_count: 0,
+            reserve_users: 0,
         }
     }
 
@@ -252,11 +272,68 @@ impl MuxState {
     /// not as a long-lived map entry. Decrements `open_count` iff
     /// the stream was previously open.
     fn close_stream(&mut self, stream_id: u32) {
+        self.deferred.remove(&stream_id);
         if let Some(s) = self.streams.remove(&stream_id) {
+            if s.reserve_user {
+                self.reserve_users -= 1;
+            }
             if s.state != StreamState::Closed {
                 self.open_count = self.open_count.saturating_sub(1);
             }
         }
+    }
+
+    /// A drop or accept has no async caller left to retry when the queue is
+    /// full. Record the decision until the writer frees a slot. A reset can
+    /// supersede an unsent acknowledgement, never the other way around.
+    pub(crate) fn decide(&mut self, id: u32, decision: Decision) {
+        let Some(state) = self.stream_state(id) else {
+            return;
+        };
+        if matches!(decision, Decision::Reset(_))
+            && state == StreamState::SynSent
+            && self.outbound_counts.contains_key(&id)
+        {
+            // The writer has not taken Begin yet. Nothing has reached the
+            // peer, so cancel the open without sending either frame.
+            self.outbound.retain(|f| f.stream_id != id);
+            self.outbound_counts.remove(&id);
+            self.close_stream(id);
+            return;
+        }
+        let result = match decision {
+            Decision::Accept => self.accept(id).map(|_| ()),
+            Decision::Reset(code) => self.reset(id, code),
+        };
+        if matches!(result, Err(MuxStateError::OutboundQueueFull(_))) {
+            self.deferred.insert(id, decision);
+            self.control_deferrals = self.control_deferrals.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn retry_decisions(&mut self) {
+        while self.outbound.len() < self.policy.max_pending_outbound {
+            let Some((id, decision)) = self.deferred.pop_first() else {
+                break;
+            };
+            self.decide(id, decision);
+        }
+    }
+
+    pub(crate) fn deferred_count(&self) -> usize {
+        self.deferred.len()
+    }
+
+    /// The carrier is gone. No outbound frame or deferred decision can be
+    /// delivered. Preserve cumulative diagnostics for the connection owner.
+    pub(crate) fn shutdown(&mut self) {
+        self.streams.clear();
+        self.outbound.clear();
+        self.outbound_counts.clear();
+        self.deferred.clear();
+        self.outbound_order_dirty = false;
+        self.open_count = 0;
+        self.reserve_users = 0;
     }
 
     /// Open a local stream. Allocates a fresh ID, queues a `Begin`
@@ -289,6 +366,7 @@ impl MuxState {
                 state: StreamState::SynSent,
                 send_credit: self.policy.initial_window,
                 recv_window: self.policy.initial_window,
+                reserve_user: false,
                 pending_target: None,
             },
         );
@@ -308,6 +386,12 @@ impl MuxState {
                 stream_id,
                 state: s.state,
             });
+        }
+        // Preserve both the target and the handshake state for a retry.
+        if self.outbound.len() >= self.policy.max_pending_outbound {
+            return Err(MuxStateError::OutboundQueueFull(
+                self.policy.max_pending_outbound,
+            ));
         }
         let target = s.pending_target.take().ok_or(MuxStateError::Internal(
             "SynReceived missing pending_target",
@@ -415,6 +499,21 @@ impl MuxState {
         Ok(())
     }
 
+    /// Count sustained readers rather than all open streams. A stream that
+    /// missed out on permits still counts, so other borrowers can make room
+    /// for it as their already-granted credit is consumed.
+    pub(crate) fn register_reserve_user(&mut self, stream_id: u32) -> Option<u32> {
+        let s = self.streams.get_mut(&stream_id)?;
+        if !matches!(s.state, StreamState::Open | StreamState::HalfClosedLocal) {
+            return None;
+        }
+        if !s.reserve_user {
+            s.reserve_user = true;
+            self.reserve_users += 1;
+        }
+        Some(self.reserve_users)
+    }
+
     /// Grant additional receive-window credit to the peer for a
     /// stream. Caller invokes after consuming inbound data; the
     /// state machine queues a `WindowUpdate` frame.
@@ -487,6 +586,7 @@ impl MuxState {
                         state: StreamState::SynReceived,
                         send_credit: self.policy.initial_window,
                         recv_window: self.policy.initial_window,
+                        reserve_user: false,
                         pending_target: Some(target.clone()),
                     },
                 );
@@ -567,6 +667,10 @@ impl MuxState {
                 let close = match s.state {
                     StreamState::Open => {
                         s.state = StreamState::HalfClosedRemote;
+                        if s.reserve_user {
+                            s.reserve_user = false;
+                            self.reserve_users -= 1;
+                        }
                         false
                     }
                     StreamState::HalfClosedLocal => true,
@@ -639,6 +743,18 @@ impl MuxState {
     /// stop calling `send_data` when >= 90% of `max_pending_outbound`).
     pub fn pending_outbound_len(&self) -> usize {
         self.outbound.len()
+    }
+
+    /// Encoded and DATA sizes, calculated only for diagnostics and shutdown.
+    pub(crate) fn pending_bytes(&self) -> (usize, usize) {
+        self.outbound
+            .iter()
+            .fold((0, 0), |(encoded, payload), frame| {
+                (
+                    encoded + frame.wire_size(),
+                    payload + crate::accounting::data_len(frame),
+                )
+            })
     }
 
     /// Snapshot a stream's current state. Returns `None` for both

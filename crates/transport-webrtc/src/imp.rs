@@ -39,8 +39,8 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
-/// Default STUN server used when no ICE servers are configured. A bridge with a
-/// public IP can often connect on host candidates alone and drop even this.
+/// Historical public STUN address retained for source compatibility only.
+/// The runtime never supplies it when the operator leaves the list empty.
 pub const DEFAULT_STUN_SERVER: &str = "stun:stun.l.google.com:19302";
 
 /// Largest chunk written to the data channel in one SCTP message. Well under the
@@ -576,6 +576,13 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn an_empty_ice_list_does_not_select_a_public_service() {
+        assert!(rtc_config(&[]).ice_servers.is_empty());
+        let configured = vec!["stun:operator.example:3478".to_owned()];
+        assert_eq!(rtc_config(&configured).ice_servers[0].urls, configured);
+    }
 
     /// In-process signaling: `exchange` runs the answerer inline, stashes the
     /// bridge-side stream for the test to pick up, and returns the answer. This

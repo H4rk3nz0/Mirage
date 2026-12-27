@@ -69,7 +69,7 @@ pub const MIN_RECOMMENDED_SOURCES: usize = 3;
 /// is treated as missing.
 pub const SOURCE_FRESHNESS_CEILING: Duration = Duration::from_secs(15 * 60);
 
-/// Errors produced by [`TimePin`].
+/// Errors produced by [`check_local_time`].
 #[derive(Debug, Error)]
 pub enum TimePinError {
     /// Local clock is more than [`SKEW_REFUSE_THRESHOLD_SECS`]

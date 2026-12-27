@@ -1,16 +1,14 @@
 // Reference iOS Packet Tunnel Provider that runs a Mirage tunnel.
 //
-// This is a SKELETON to build a real Network Extension on top of, not a finished
-// app. It shows the full lifecycle: bridge the NEPacketTunnelFlow to the Rust
-// core's packet-flow C ABI (see bindings/ios/mirage.h), start it, and pump
-// packets both directions. Search for `TODO(app)` for integration points.
+// The extension exchanges packets between NEPacketTunnelFlow and the Rust
+// client through mirage.h. The host app supplies the settings marked TODO(app).
 //
 // Requirements (all gated behind a paid Apple Developer account — see
 // docs/building-ios.md):
 //   * A "Packet Tunnel Provider" app-extension target.
 //   * The `com.apple.developer.networking.networkextension` entitlement with the
 //     `packet-tunnel-provider` value, plus a matching provisioning profile.
-//   * A bridging header that `#import "mirage.h"`.
+//   * A bridging header containing `#import "mirage.h"`.
 //   * Link the XCFramework built from crates/mobile-ffi (see docs/building-ios.md).
 
 import NetworkExtension
@@ -28,8 +26,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        // Configure the tunnel's virtual interface. iOS routes matching packets
-        // into `packetFlow`; Mirage tunnels them. A default route captures all.
+        // The default IPv4 route sends matching packets to packetFlow.
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         settings.ipv4Settings = {
             let s = NEIPv4Settings(addresses: ["10.111.0.2"], subnetMasks: ["255.255.255.255"])
@@ -50,9 +47,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startCore(configJson: String,
                            completionHandler: @escaping (Error?) -> Void) {
-        // The C write callback delivers tunnel-produced packets back to the OS.
-        // We pass `self` as the opaque context so the callback can reach
-        // packetFlow. `Unmanaged` keeps the pointer stable for the tunnel's life.
+        // The write callback borrows the provider to reach packetFlow.
+        // The provider must outlive the tunnel because the pointer is unretained.
         let ctx = Unmanaged.passUnretained(self).toOpaque()
 
         let writeCallback: MirageWritePacket = { ctx, packetPtr, len in
@@ -99,7 +95,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func loadConfigJson() -> String? {
-        // TODO(app): return your real config JSON.
+        // TODO(app): return the stored client configuration.
         return nil
     }
 }

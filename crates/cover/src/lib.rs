@@ -62,7 +62,7 @@ const RT_MAX_TIME: Duration = Duration::from_secs(360);
 ///
 /// This is the difference between a trace that SAMPLES a video stream's record
 /// shape and one that can be replayed as CONTINUOUS cover. With `real_time` off
-/// the recorder rushes: it waits at most [`SEG_GAP_MAX`] between segments, so a
+/// the recorder rushes: it waits at most `SEG_GAP_MAX` between segments, so a
 /// 6 s segment's worth of media is fetched in 1.2 s and the trace's replay rate
 /// is several times the real stream's. With it on, the recorder waits the true
 /// segment duration, so the trace carries the player's genuine idle gaps and its
@@ -70,7 +70,7 @@ const RT_MAX_TIME: Duration = Duration::from_secs(360);
 /// 24/7 bandwidth bill if the envelope is replayed continuously.
 #[derive(Clone, Copy)]
 pub struct RealTime {
-    /// Wait the true segment duration instead of capping at [`SEG_GAP_MAX`].
+    /// Wait the true segment duration instead of capping at `SEG_GAP_MAX`.
     pub real_time: bool,
     /// Take the LOWEST-bandwidth HLS variant rather than the highest.
     pub low_bitrate: bool,
@@ -1057,7 +1057,7 @@ pub enum Stream {
         url: Url,
         /// Declared bitrate, which sets the pacing and the cover's cost.
         bitrate_bps: u64,
-        /// `Referer` the CDN requires, if any. See [`Fetcher::referer`].
+        /// `Referer` the CDN requires, if any. See `Fetcher::referer`.
         referer: Option<String>,
     },
 }
@@ -2251,7 +2251,7 @@ pub enum Mode {
     Browse,
     /// Record an UPSTREAM envelope by uploading to an operator-supplied endpoint.
     /// The only mode that produces records large enough to size-shape a QUIC
-    /// carrier's upstream; see [`record_upload`].
+    /// carrier's upstream; see `record_upload`.
     Upload,
 }
 

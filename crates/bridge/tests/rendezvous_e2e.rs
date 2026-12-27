@@ -122,7 +122,7 @@ where
         let (ss, binding) = initiator.circuit_hop_binding().expect("hop binding");
         Self {
             session,
-            keys: derive_hop_keys_from_handshake(&ss, &binding),
+            keys: derive_hop_keys_from_handshake(ss, &binding),
             circ_id,
             fwd_seq: 0,
             rev_seq: 0,

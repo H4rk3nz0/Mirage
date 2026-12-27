@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Connection-migration primitives for Mirage. CID + PATH_CHALLENGE/PATH_RESPONSE for UDP-transport survivability across IP changes."
+description = "Connection IDs and path validation for Mirage UDP connections"
 
 [dependencies]
 mirage-common = { workspace = true }

@@ -40,20 +40,8 @@ PAIRS="${PAIRS:-8}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 
-# Refuse to put a run somewhere that does not survive.
-#
-# Every guard in this file assumes the run directory is still there to be
-# re-inspected: checksums to re-verify, logs to re-read, a manifest to compare a
-# later run against. A whole session's captures were lost to an agent scratchpad
-# that is cleared between turns - and nothing detected it, because an analysis
-# only ever sees what survived. That is the same failure as the `rm -f` this
-# script was written to replace, one layer down: it is not enough for the harness
-# to stop deleting evidence if the filesystem underneath deletes it instead.
-# Resolved WITHOUT requiring the directory to exist: a runs-root is usually being
-# created for the first time, and `cd`-ing to it to canonicalise fails, yielding
-# an empty string that matches no pattern and lets an ephemeral path straight
-# through. That is a check that passes hardest exactly when it is needed - the
-# same fail-open shape as the fallback and the comment parser.
+# Later runs need the original logs, manifest and checksums.
+# Reject temporary paths even if the directory does not exist yet.
 ROOT_ABS="$(python3 -c 'import os,sys;print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$ROOT" 2>/dev/null)"
 if [ -z "$ROOT_ABS" ]; then
   echo "REFUSING: cannot resolve '$ROOT' to an absolute path."

@@ -1,0 +1,270 @@
+{
+  "archive_exact": false,
+  "date": "2026-12-27",
+  "exact": false,
+  "first_jobs": 2,
+  "flags": {
+    "codegen_units": 16,
+    "debug_symbols": false,
+    "features": "default",
+    "incremental": false,
+    "link_reproducible_flag": true,
+    "lto": false,
+    "path_remapping": [
+      "/build",
+      "/vendor",
+      "/out",
+      "/src"
+    ]
+  },
+  "local_paths_found": false,
+  "lock_sha256": "dbde0d7afe033d72679b24c5a5a34a2ad667e0bcf0f2b5bd24367a5971da8fc9",
+  "msvc": "14.52.36725",
+  "preview_sha256": "30f20bc943f7c21a49a6b1c631b507b6027817d1353faeb3de8b7da05a579790",
+  "products": {
+    "mirage-bridge.exe": {
+      "differing_bytes": 0,
+      "differing_bytes_outside_coff_timestamp": 0,
+      "exact": true,
+      "first": {
+        "bytes": 22499840,
+        "coff_timestamp": 2715287851,
+        "sha256": "d9b9bdaa52917ecbab07de539e6880b48f322d60f2595f6226a6ca769b80dbbc"
+      },
+      "only_coff_timestamp_differs": false,
+      "second": {
+        "bytes": 22499840,
+        "coff_timestamp": 2715287851,
+        "sha256": "d9b9bdaa52917ecbab07de539e6880b48f322d60f2595f6226a6ca769b80dbbc"
+      },
+      "second_local_path_marker": false
+    },
+    "mirage-client-gui.exe": {
+      "differing_bytes": 1836175,
+      "differing_bytes_outside_coff_timestamp": 1836171,
+      "exact": false,
+      "first": {
+        "bytes": 13649920,
+        "coff_timestamp": 961865166,
+        "sha256": "b45a45ed631254758de5827eed273abdf411bf63458c80311ae8b86029e95a14"
+      },
+      "only_coff_timestamp_differs": false,
+      "second": {
+        "bytes": 13649920,
+        "coff_timestamp": 2507079940,
+        "sha256": "fb56efc21f2a2ca96da9c2a9aa26f809797a66490b178798662b97bd223c7705"
+      },
+      "second_local_path_marker": false
+    },
+    "mirage-client.exe": {
+      "differing_bytes": 0,
+      "differing_bytes_outside_coff_timestamp": 0,
+      "exact": true,
+      "first": {
+        "bytes": 24733696,
+        "coff_timestamp": 4194762800,
+        "sha256": "d6600e9e58d81e3ea061b2ab021526c8ccb7f2165e9a888f634457cf0beb829d"
+      },
+      "only_coff_timestamp_differs": false,
+      "second": {
+        "bytes": 24733696,
+        "coff_timestamp": 4194762800,
+        "sha256": "d6600e9e58d81e3ea061b2ab021526c8ccb7f2165e9a888f634457cf0beb829d"
+      },
+      "second_local_path_marker": false
+    },
+    "mirage-keygen.exe": {
+      "differing_bytes": 0,
+      "differing_bytes_outside_coff_timestamp": 0,
+      "exact": true,
+      "first": {
+        "bytes": 864768,
+        "coff_timestamp": 2577303317,
+        "sha256": "77aec8a9cdaf0d351a79cdbdb7c04cde412cdcfdb51a7a1fb46ff2c89d698dd5"
+      },
+      "only_coff_timestamp_differs": false,
+      "second": {
+        "bytes": 864768,
+        "coff_timestamp": 2577303317,
+        "sha256": "77aec8a9cdaf0d351a79cdbdb7c04cde412cdcfdb51a7a1fb46ff2c89d698dd5"
+      },
+      "second_local_path_marker": false
+    },
+    "mirage-setup.exe": {
+      "differing_bytes": 0,
+      "differing_bytes_outside_coff_timestamp": 0,
+      "exact": true,
+      "first": {
+        "bytes": 843264,
+        "coff_timestamp": 3277109935,
+        "sha256": "f5e83c0ef372dfbd2ba0bf8f7a5a5c31fe138f3222ba64b8f94bf134b2528cf1"
+      },
+      "only_coff_timestamp_differs": false,
+      "second": {
+        "bytes": 843264,
+        "coff_timestamp": 3277109935,
+        "sha256": "f5e83c0ef372dfbd2ba0bf8f7a5a5c31fe138f3222ba64b8f94bf134b2528cf1"
+      },
+      "second_local_path_marker": false
+    }
+  },
+  "python": "3.12.16",
+  "repacked_sha256": "cf30628c29c37ba1cfb5cb4e53c759035eafbaee1d063ef946b6da7e174efb6f",
+  "schema_version": 1,
+  "scope": "local-windows-x64-portable",
+  "sdk": "10.0.28000.0",
+  "second_attempts": [
+    {
+      "allocation_bytes": 147456,
+      "cargo_exit": 101,
+      "error": "allocation_failed",
+      "stage": "mirage-client-gui"
+    },
+    {
+      "cargo_exit": null,
+      "error": "runner_disconnected",
+      "reused_target": true,
+      "stage": "mirage-client"
+    },
+    {
+      "cargo_exit": 0,
+      "reused_target": true,
+      "stage": "completed"
+    }
+  ],
+  "second_build": {
+    "build_script_outputs": 41,
+    "mirage_feature_sets": {
+      "mirage-bridge": [
+        []
+      ],
+      "mirage-circuit": [
+        []
+      ],
+      "mirage-client": [
+        []
+      ],
+      "mirage-client-gui": [
+        []
+      ],
+      "mirage-common": [
+        []
+      ],
+      "mirage-cover": [
+        []
+      ],
+      "mirage-crypto": [
+        []
+      ],
+      "mirage-discovery": [
+        []
+      ],
+      "mirage-discovery-dht": [
+        []
+      ],
+      "mirage-discovery-dns-txt": [
+        []
+      ],
+      "mirage-discovery-nostr": [
+        []
+      ],
+      "mirage-mux": [
+        []
+      ],
+      "mirage-onion": [
+        []
+      ],
+      "mirage-quic-obfs": [
+        []
+      ],
+      "mirage-router": [
+        []
+      ],
+      "mirage-runtime": [
+        []
+      ],
+      "mirage-session": [
+        [
+          "default"
+        ]
+      ],
+      "mirage-socks5": [
+        []
+      ],
+      "mirage-spec": [
+        []
+      ],
+      "mirage-time": [
+        []
+      ],
+      "mirage-transport": [
+        []
+      ],
+      "mirage-transport-dnstt": [
+        []
+      ],
+      "mirage-transport-doh": [
+        []
+      ],
+      "mirage-transport-hysteria2": [
+        []
+      ],
+      "mirage-transport-masque": [
+        []
+      ],
+      "mirage-transport-meek": [
+        []
+      ],
+      "mirage-transport-mux": [
+        []
+      ],
+      "mirage-transport-obfs": [
+        []
+      ],
+      "mirage-transport-pad": [
+        []
+      ],
+      "mirage-transport-reality": [
+        []
+      ],
+      "mirage-transport-shadowsocks": [
+        []
+      ],
+      "mirage-transport-vless": [
+        []
+      ],
+      "mirage-transport-webrtc": [
+        []
+      ],
+      "mirage-transport-ws": [
+        []
+      ],
+      "mirage-tun": [
+        []
+      ]
+    },
+    "omitted_link_directives": 0,
+    "requested_native_links": [
+      "dylib=advapi32",
+      "dylib=cfgmgr32",
+      "dylib=kernel32",
+      "dylib=user32",
+      "iphlpapi",
+      "static=blake3_avx512_assembly",
+      "static=blake3_sse2_sse41_avx2_assembly",
+      "static=ring_core_0_17_14_",
+      "static=ring_core_0_17_14__test"
+    ]
+  },
+  "second_jobs": 1,
+  "source_sha256": "cafe27271650bad153b84b15c6abe994bccdaac1fc1e054598e49023862de280",
+  "target": "x86_64-pc-windows-msvc",
+  "toolchain": {
+    "cargo": "1.87.0",
+    "host": "x86_64-pc-windows-msvc",
+    "llvm": "20.1.1",
+    "rustc": "1.87.0",
+    "rustc_commit": "17067e9ac6d7ecb70e50f92c1944e545188d2359"
+  },
+  "zlib": "1.4"
+}

@@ -1,16 +1,14 @@
 //! ML-KEM-768 wrapper providing a stable in-tree API.
 //!
-//! The upstream [`ml_kem`] crate (0.3.0-rc.x) depends on `rand_core 0.10`
-//! and exposes generic-RNG APIs. Our workspace otherwise uses `rand_core 0.9`
-//! (via `ed25519-dalek`/`x25519-dalek`). To avoid leaking that version skew
-//! into every call site, this wrapper uses `rand::rngs::OsRng` internally
-//! and exports a plain byte-in / byte-out surface.
+//! Keep upstream RNG and array types internal. The public key and ciphertext
+//! have fixed v1 encodings. Secret outputs belong to a single owner until
+//! a caller borrows them for key derivation.
 
 use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem, KeyExport},
     EncapsulationKey, MlKem768,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// ML-KEM-768 encapsulation key wire length.
 pub const MLKEM_EK_BYTES: usize = 1184;
@@ -51,57 +49,76 @@ impl MlKemEk {
 
     /// Encapsulate using the OS RNG (via `getrandom`).
     ///
-    /// Returns `(ciphertext, shared_secret)`. The caller is responsible for
-    /// zeroizing the shared secret (wrap in [`MlKemSharedSecret`]).
-    pub fn encapsulate(&self) -> ([u8; MLKEM_CT_BYTES], [u8; MLKEM_SS_BYTES]) {
-        let (ct, ss) = self.0.encapsulate();
-        let mut ct_out = [0u8; MLKEM_CT_BYTES];
-        ct_out.copy_from_slice(ct.as_slice());
-        let mut ss_out = [0u8; MLKEM_SS_BYTES];
-        ss_out.copy_from_slice(ss.as_slice());
-        (ct_out, ss_out)
+    /// The returned secret is erased on drop, including early returns.
+    pub fn encapsulate(&self) -> ([u8; MLKEM_CT_BYTES], MlKemSharedSecret) {
+        let (ct, mut ss) = self.0.encapsulate();
+        let secret = MlKemSharedSecret::take_from(&mut ss);
+        let mut bytes = [0u8; MLKEM_CT_BYTES];
+        bytes.copy_from_slice(ct.as_slice());
+        (bytes, secret)
     }
 }
 
 impl MlKemDk {
-    /// Decapsulate a ciphertext, recovering the shared secret.
-    ///
-    /// ML-KEM (FIPS 203) uses implicit rejection: this function always returns
-    /// 32 bytes. Tampered ciphertexts yield a different, call-distinct secret
-    /// that will not match the encapsulator's - the session-binding hash one
-    /// layer up catches this and fails the handshake closed.
-    pub fn decapsulate(&self, ct: &[u8; MLKEM_CT_BYTES]) -> [u8; MLKEM_SS_BYTES] {
-        let ss = self
+    /// Decapsulate a fixed-length ciphertext. ML-KEM uses implicit rejection.
+    /// Application data still requires authenticated session processing.
+    pub fn decapsulate(&self, ct: &[u8; MLKEM_CT_BYTES]) -> MlKemSharedSecret {
+        let mut ss = self
             .0
             .decapsulate_slice(ct)
             .expect("ciphertext length is a compile-time constant");
-        let mut ss_out = [0u8; MLKEM_SS_BYTES];
-        ss_out.copy_from_slice(ss.as_slice());
-        ss_out
+        MlKemSharedSecret::take_from(&mut ss)
     }
 }
 
-/// Explicit-zeroize wrapper around an ML-KEM shared secret.
+/// One owned ML-KEM secret. Moving it transfers the allocation instead of
+/// copying the secret bytes. Do not add Debug, Clone or serialization here.
+///
+/// ```compile_fail
+/// use mirage_crypto::hybrid_kem::MlKemSharedSecret;
+/// println!("{:?}", MlKemSharedSecret::default());
+/// ```
+///
+/// ```compile_fail
+/// use mirage_crypto::hybrid_kem::MlKemSharedSecret;
+/// let secret = MlKemSharedSecret::default();
+/// let moved = secret;
+/// let second_owner = secret;
+/// ```
 #[derive(Default)]
-pub struct MlKemSharedSecret([u8; MLKEM_SS_BYTES]);
+pub struct MlKemSharedSecret(Box<Zeroizing<[u8; MLKEM_SS_BYTES]>>);
 
 impl MlKemSharedSecret {
-    /// Wrap raw bytes.
-    pub fn new(bytes: [u8; MLKEM_SS_BYTES]) -> Self {
-        Self(bytes)
+    /// Import raw bytes. Callers remain responsible for any copies they keep.
+    pub fn new(mut bytes: [u8; MLKEM_SS_BYTES]) -> Self {
+        let mut secret = Self::default();
+        secret.0.copy_from_slice(&bytes);
+        bytes.zeroize();
+        secret
     }
 
-    /// Get a reference to the secret bytes.
+    // A reference to the provider's buffer avoids another by-value argument.
+    fn take_from(source: &mut ml_kem::kem::SharedKey<MlKem768>) -> Self {
+        let mut secret = Self::default();
+        secret.0.copy_from_slice(source.as_slice());
+        source.as_mut_slice().zeroize();
+        secret
+    }
+
+    /// Borrow the secret for a key derivation without taking a copy.
     pub fn as_bytes(&self) -> &[u8; MLKEM_SS_BYTES] {
         &self.0
     }
 }
 
-impl Drop for MlKemSharedSecret {
-    fn drop(&mut self) {
+impl Zeroize for MlKemSharedSecret {
+    fn zeroize(&mut self) {
         self.0.zeroize();
     }
 }
+
+// The owned Zeroizing buffer wipes itself before Box deallocates it.
+impl ZeroizeOnDrop for MlKemSharedSecret {}
 
 #[cfg(test)]
 mod tests {
@@ -112,7 +129,7 @@ mod tests {
         let (ek, dk) = generate_keypair();
         let (ct, ss_a) = ek.encapsulate();
         let ss_b = dk.decapsulate(&ct);
-        assert_eq!(ss_a, ss_b, "encapsulated and decapsulated SS must match");
+        assert!(ss_a.as_bytes() == ss_b.as_bytes());
     }
 
     #[test]
@@ -124,7 +141,7 @@ mod tests {
         // must still succeed - proves the reconstructed EK is identical.
         let (ct, ss_a) = ek2.encapsulate();
         let ss_b = dk.decapsulate(&ct);
-        assert_eq!(ss_a, ss_b);
+        assert!(ss_a.as_bytes() == ss_b.as_bytes());
     }
 
     #[test]
@@ -141,32 +158,20 @@ mod tests {
         let (mut ct, ss_a) = ek.encapsulate();
         ct[0] ^= 0x01;
         let ss_b = dk.decapsulate(&ct);
-        assert_ne!(ss_a, ss_b, "implicit rejection yields a different SS");
+        assert!(ss_a.as_bytes() != ss_b.as_bytes());
     }
 
     #[test]
-    fn shared_secret_drop_zeroizes_via_explicit_call() {
-        // K_pq MUST be zeroized after K_session_* derivation. The
-        // MlKemSharedSecret wrapper's Drop impl implements this
-        // contract.
-        //
-        // This test exercises the wrapper's zeroize-on-drop via
-        // `mem::take` - moving the bytes out replaces them with the
-        // Default value (all zero) and immediately drops the
-        // original wrapper, which zeroizes its (now-zero-already)
-        // storage. Then we observe that mem::take returned the
-        // original secret (proving we did read it before drop) and
-        // that a freshly-constructed Default wrapper holds zeros.
-        let bytes_in = [0xABu8; MLKEM_SS_BYTES];
-        let ss = MlKemSharedSecret::new(bytes_in);
-        // Sanity: while alive, `as_bytes` matches input.
-        assert_eq!(ss.as_bytes(), &bytes_in);
-        // Drop scope; the wrapper's Drop runs.
-        drop(ss);
-        // Defense-in-depth: a freshly default-constructed wrapper
-        // holds zero (proves Default + zeroize agree on what
-        // "empty" means).
-        let empty = MlKemSharedSecret::default();
-        assert_eq!(empty.as_bytes(), &[0u8; MLKEM_SS_BYTES]);
+    fn provider_and_session_secret_lifetimes() {
+        fn requires_wipe<T: ZeroizeOnDrop>() {}
+        requires_wipe::<<MlKem768 as Kem>::DecapsulationKey>();
+        requires_wipe::<MlKemSharedSecret>();
+        let mut original = ml_kem::kem::SharedKey::<MlKem768>::default();
+        original.fill(0xAB);
+        let mut secret = MlKemSharedSecret::take_from(&mut original);
+        assert!(original.iter().all(|&b| b == 0));
+        assert!(secret.as_bytes().iter().all(|&b| b == 0xAB));
+        secret.zeroize();
+        assert!(secret.as_bytes().iter().all(|&b| b == 0));
     }
 }

@@ -1,12 +1,7 @@
-// Mirage client GUI - Slint markup.
-//
-// Rendered by the software renderer (no GPU/GL). The Rust side (src/main.rs)
-// owns process supervision and pushes live daemon state into the `in` properties
-// here via a background poll thread (upgrade_in_event_loop). Layout follows the
-// Mirage design system: a connection orb, an in-control row, saved profiles, a
-// live discovery panel, and session stats - all cool blue-slate with teal = ok.
+// Mirage uses Slint's software renderer. Rust supervises the daemon and
+// posts polled state to the UI thread through `upgrade_in_event_loop`.
 
-import { VerticalBox, HorizontalBox, ScrollView, TextEdit } from "std-widgets.slint";
+import { VerticalBox, ScrollView, TextEdit } from "std-widgets.slint";
 
 // One row of the bridges table, mirrored from the daemon's /api/bridges JSON.
 export struct BridgeRow {
@@ -43,33 +38,18 @@ export struct ChannelRow {
 }
 
 // ===========================================================================
-// Design tokens
-//
-// One source for every colour, size, radius and duration in the UI. Before this
-// the values were inline at each use site, which is how the interface drifted:
-// nine border radii (4/5/7/8/10/12/14/15/17px) doing the job of three, nine
-// font sizes with no ramp, and a dozen one-off hex colours - #14283f, #223247,
-// #12233a, #182438 - that are all "surface, slightly lifted" and none of which
-// agree. Individually invisible; collectively the reason it reads as untidy.
-//
-// `retro` is the hinge for the Win98 easter egg. Because every token resolves
-// through here, flipping one boolean re-skins the whole app - so the theme swap
-// costs a palette, not a second UI. Slint has no CSS, so 98.css cannot be
-// loaded; these are its values, hand-ported (98.css is MIT).
+// Both themes share the same controls and layout. The retro palette and
+// bevels adapt 98.css (MIT) to Slint, which cannot load CSS directly.
 // ===========================================================================
 global Theme {
     // Flipped by clicking the connection orb. See `retro-taps` on AppWindow.
     in-out property <bool> retro: false;
 
     // ---- Surfaces ----
-    // Windows 98's actual desktop was #008080. Authentic, and unpleasant across a
-    // whole window: at full-bleed it is a saturated cyan that fights every grey
-    // panel sitting on it. Darkened and desaturated to roughly a third of the
-    // original chroma - still unmistakably the teal desktop, no longer glaring.
-    // Swap this one token for #008080 if you want the museum-accurate eyesore.
-    out property <color> bg: root.retro ? #1e4d4d : #0b1220;
-    out property <color> surface: root.retro ? #c0c0c0 : #131d2e;     // 98: button face
-    out property <color> surface-2: root.retro ? #c0c0c0 : #0f1826;
+    // Darken the original Windows 98 teal (#008080) behind the grey panels.
+    out property <color> bg: root.retro ? #1e4d4d : #090f1d;
+    out property <color> surface: root.retro ? #c0c0c0 : #121d31;     // 98: button face
+    out property <color> surface-2: root.retro ? #c0c0c0 : #0c1425;
     out property <color> surface-lift: root.retro ? #dfdfdf : #182438; // hover
     out property <color> surface-sink: root.retro ? #a8a8a8 : #101a29; // pressed
     out property <color> surface-sel: root.retro ? #000080 : #12233a;  // selected row
@@ -83,61 +63,44 @@ global Theme {
 
     // ---- Text ----
     out property <color> text-hi: root.retro ? #000000 : #e9eff8;
-    out property <color> muted: root.retro ? #404040 : #8494ab;
-    // Text sitting directly on the window BACKGROUND rather than on a panel.
-    //
-    // In the dark theme both surfaces are dark, so one pair of text colours
-    // covers everything. Retro breaks that: panels are light grey (wanting black
-    // text) while the desktop is dark teal (wanting white). Reusing `muted` there
-    // put #404040 on #1e4d4d and the section labels and log toggle effectively
-    // disappeared - legible in the dark theme, invisible in retro, from one
-    // shared token.
+    out property <color> muted: root.retro ? #404040 : #a1b2c9;
+    // Retro needs separate text colours for the dark desktop and light panels.
     out property <color> on-bg: root.retro ? #ffffff : #e9eff8;
-    out property <color> on-bg-muted: root.retro ? #cfdcdc : #8494ab;
+    out property <color> on-bg-muted: root.retro ? #cfdcdc : #a1b2c9;
     out property <color> on-accent: root.retro ? #ffffff : #041020;
 
-    // ---- Connection state, as its own palette ----
-    //
-    // The orb used to borrow `accent`/`amber`/`coral`/`muted` - three accents and
-    // a TEXT colour. That coupling is why it looked wrong in retro: `muted` is
-    // tuned for reading against a panel, and as a 100px graphic on the teal
-    // desktop it read as a dead grey smudge.
-    //
-    // Retro values are picked for contrast against the #1e4d4d desktop rather
-    // than for period accuracy: true VGA #008000/#800000 are darker than the
-    // background they sit on and simply vanish.
-    out property <color> state-idle: root.retro ? #000080 : #8494ab;  // navy when off
+    // The connection orb sits on the desktop. The panel accents have too
+    // little contrast against the retro desktop, especially green and red.
+    out property <color> state-idle: root.retro ? #000080 : #a1b2c9;  // navy when off
     out property <color> state-busy: root.retro ? #d4b106 : #e4a94a;  // connecting
     out property <color> state-ok:   root.retro ? #22c55e : #33c8ac;  // connected
     out property <color> state-bad:  root.retro ? #e05252 : #e86a72;  // error
 
     // ---- Accents ----
-    out property <color> azure: root.retro ? #000080 : #4f9fe6;
-    out property <color> azure-bright: root.retro ? #1084d0 : #62b0f2;
+    out property <color> azure: root.retro ? #000080 : #89bcff;
+    out property <color> azure-bright: root.retro ? #1084d0 : #b5d5ff;
     out property <color> violet: root.retro ? #000080 : #9385f2;
-    out property <color> accent: root.retro ? #008000 : #33c8ac;   // teal = connected/ok
+    out property <color> accent: root.retro ? #008000 : #52dfc4;   // teal = connected/ok
     out property <color> amber: root.retro ? #808000 : #e4a94a;
     out property <color> coral: root.retro ? #800000 : #e86a72;
 
-    // Tinted backdrops, derived rather than hand-picked, so an accent change
-    // carries its own washes with it instead of stranding four stale hexes.
-    out property <color> accent-wash: root.retro ? #c0c0c0 : #14283f;
+    // Keep these background colours in sync with the accent palette.
+    out property <color> accent-wash: root.retro ? #c0c0c0 : #1b3051;
     out property <color> danger-wash: root.retro ? #c0c0c0 : #241519;
     out property <color> danger-line: root.retro ? #808080 : #5c2830;
     out property <color> danger-sink: root.retro ? #a8a8a8 : #2a1a20;
     out property <color> danger-lift: root.retro ? #dfdfdf : #241a1f;
 
-    // Secondary button (Browse / Save): a filled slate chip, not an outline.
+    // Secondary buttons (Browse and Save).
     out property <color> btn-2: root.retro ? #c0c0c0 : #223247;
     out property <color> btn-2-lift: root.retro ? #dfdfdf : #2a3c53;
 
-    // Deepest well - the log pane, which should read as recessed, not as
-    // another card. In retro it is the classic sunken white text field.
+    // Recessed log pane.
     out property <color> well: root.retro ? #ffffff : #070c15;
     // Modal scrim.
     out property <color> scrim: #000000cc;
 
-    // ---- Spacing: a 4px scale. Every gap and pad snaps to it. ----
+    // ---- Spacing in multiples of 4px ----
     out property <length> s1: 4px;
     out property <length> s2: 8px;
     out property <length> s3: 12px;
@@ -145,7 +108,7 @@ global Theme {
     out property <length> s5: 20px;
     out property <length> s6: 28px;
 
-    // ---- Radii: three steps, not nine. Retro squares everything off. ----
+    // ---- Corner radii ----
     out property <length> r-sm: root.retro ? 0px : 8px;    // controls, chips
     out property <length> r-md: root.retro ? 0px : 12px;   // cards, rows
     out property <length> r-lg: root.retro ? 0px : 16px;   // panels
@@ -153,7 +116,7 @@ global Theme {
 
     // ---- Type ramp ----
     out property <length> t-micro: 10px;   // section labels, meta
-    out property <length> t-small: 11px;
+    out property <length> t-small: 12px;
     out property <length> t-body: 13px;
     out property <length> t-lead: 15px;
     out property <length> t-stat: 17px;    // numeric readouts
@@ -166,7 +129,7 @@ global Theme {
     out property <length> h-row: 52px;
     out property <length> h-tile: 62px;
 
-    // ---- Motion. Retro has none: Win98 did not animate. ----
+    // ---- Transition durations ----
     out property <duration> quick: root.retro ? 0ms : 120ms;
     out property <duration> fade: root.retro ? 0ms : 450ms;
     out property <duration> slow: root.retro ? 0ms : 700ms;
@@ -174,25 +137,8 @@ global Theme {
 }
 
 // ===========================================================================
-// Surface: the one box everything is drawn on.
-//
-// In modern mode it is a flat rectangle with a radius and a hairline border. In
-// retro mode it is a Windows 98 BEVEL, and the bevel is the whole point: the
-// palette alone does not read as 98. Right greys, square corners and no
-// animation still look like a flat grey theme, because 98's visual grammar is
-// two pixels of fake light on every single surface.
-//
-// 98.css draws it with four stacked inset shadows:
-//
-//   raised   inset -1px -1px #0a0a0a, inset  1px  1px #ffffff,
-//            inset -2px -2px #808080, inset  2px  2px #dfdfdf
-//   sunken   inset -1px -1px #ffffff, inset  1px  1px #808080,
-//            inset -2px -2px #dfdfdf, inset  2px  2px #0a0a0a
-//
-// Slint has no inset shadow, so the same thing is drawn as eight 1px edge
-// rectangles - an outer pair and an inner pair, each with a light and a dark
-// side. `sunken` (and `pressed`, which is the same geometry) swaps which side
-// gets the light.
+// Slint has no inset shadows. In retro mode two rings of 1px rectangles
+// reproduce the 98.css bevel. Pressed and sunken controls reverse the light.
 // ===========================================================================
 component Surface inherits Rectangle {
     in property <bool> sunken: false;
@@ -230,27 +176,42 @@ component Surface inherits Rectangle {
     @children
 }
 
-// A text field that belongs to this design system.
-//
-// `LineEdit` from std-widgets carries Slint's own theme - a pale rounded box
-// that reads as pasted in from another application against the dark card, and
-// which ignores every token above. This is the same control built from the
-// primitives: token-coloured, focus-ringed in azure, and square in retro mode
-// with a sunken bevel, like a real Win98 text field.
+// The window has one scrollable form at a time. Keep focus tracking separate
+// from Activity and the modal file list, which have their own scroll areas.
+global FormViewport {
+    in-out property <length> offset;
+    out property <length> header: 66px;
+    out property <length> top: root.header + Theme.h-control + Theme.s4 + 1px;
+    in-out property <length> bottom;
+    public function reveal(y: length, h: length) {
+        if (root.bottom > root.top) {
+            // Use only the form's own padding, including on its final row.
+            if (y < root.top + Theme.s5) {
+                root.offset = min(0px, root.offset + root.top + Theme.s5 - y);
+            } else if (y + h > root.bottom - Theme.s5) {
+                root.offset += root.bottom - Theme.s5 - y - h;
+            }
+        }
+    }
+}
+
 component Field inherits Rectangle {
     in property <string> placeholder;
+    in property <bool> secret: false;
     in-out property <string> text <=> ti.text;
     in property <bool> enabled: true;
     callback accepted();
+    callback edited();
 
     height: Theme.h-control;
+    forward-focus: ti;
     border-radius: Theme.r-sm;
     background: Theme.retro ? #ffffff : (ti.has-focus ? Theme.surface-2 : Theme.well);
     border-width: Theme.retro ? 2px : 1px;
     // Retro: sunken bevel (dark on top/left) is the whole visual grammar of a
     // Win98 input. Modern: a quiet line that brightens to azure on focus.
-    border-color: Theme.retro ? Theme.bevel-lo
-        : (ti.has-focus ? Theme.azure : Theme.line);
+    border-color: ti.has-focus ? Theme.azure
+        : (Theme.retro ? Theme.bevel-lo : Theme.line);
     animate border-color, background { duration: Theme.quick; }
 
     HorizontalLayout {
@@ -261,7 +222,13 @@ component Field inherits Rectangle {
             color: Theme.text-hi;
             font-size: Theme.t-body;
             single-line: true;
+            accessible-label: root.placeholder;
+            input-type: root.secret ? InputType.password : InputType.text;
             enabled: root.enabled;
+            changed has-focus => {
+                if (self.has-focus) { FormViewport.reveal(root.absolute-position.y, root.height); }
+            }
+            edited => { root.edited(); }
             accepted => { root.accepted(); }
         }
     }
@@ -269,6 +236,8 @@ component Field inherits Rectangle {
     // no placeholder of its own.
     if ti.text == "": Text {
         x: Theme.s3;
+        width: parent.width - Theme.s3 * 2;
+        overflow: elide;
         text: root.placeholder;
         color: Theme.muted;
         font-size: Theme.t-body;
@@ -277,26 +246,231 @@ component Field inherits Rectangle {
     }
 }
 
+// One keyboard and accessibility contract for all interactive controls.
+component Action inherits Surface {
+    in property <string> label;
+    in property <bool> scrollable: false;
+    in property <bool> escape-activates: false;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> selected: false;
+    in property <bool> danger: false;
+    in property <bool> flat: false;
+    in property <bool> small: false;
+    callback clicked();
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    horizontal-stretch: 1;
+    height: root.small ? 34px : Theme.h-control;
+    radius: Theme.r-sm;
+    pressed: pointer.pressed;
+    fill: Theme.retro ? Theme.surface :
+        !enabled ? Theme.surface-sink :
+        primary ? (pointer.pressed ? Theme.azure.darker(0.15) : pointer.has-hover ? Theme.azure-bright : Theme.azure) :
+        pointer.pressed ? Theme.surface-sink :
+        danger ? (pointer.has-hover ? Theme.danger-lift : Theme.danger-wash) :
+        selected ? Theme.accent-wash :
+        pointer.has-hover ? Theme.btn-2-lift :
+        flat ? transparent : Theme.btn-2;
+    flat-border: keys.has-focus ? Theme.azure-bright :
+        !enabled ? Theme.line : selected ? Theme.line-2 : danger ? Theme.danger-line : transparent;
+    animate background, border-color { duration: Theme.quick; }
+
+    Text {
+        color: !root.enabled ? Theme.muted :
+            root.danger ? Theme.coral :
+            Theme.retro ? Theme.text-hi :
+            root.primary ? Theme.on-accent :
+            root.selected ? Theme.azure-bright :
+            root.flat && !pointer.has-hover ? Theme.muted : Theme.text-hi;
+        text: root.label;
+        font-size: root.small ? 12px : Theme.t-body;
+        font-weight: root.primary ? Theme.w-bold : Theme.w-med;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        x: 0px;
+        height: 0px;
+        // Slint skips fully clipped focus targets. Keep this zero-sized
+        // keyboard target in the viewport while the actual button scrolls.
+        y: root.scrollable && FormViewport.bottom > FormViewport.top
+            ? clamp(root.absolute-position.y, FormViewport.top + 1px, FormViewport.bottom - 1px) - root.absolute-position.y
+            : 0px;
+        enabled: root.enabled;
+        focus-changed-event => {
+            if (self.has-focus && root.scrollable) {
+                FormViewport.reveal(root.absolute-position.y, root.height);
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " " || (root.escape-activates && event.text == Key.Escape)) {
+                if (root.enabled && !event.repeat && !event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta) {
+                    // Scrolling with the wheel can hide a focused action.
+                    // Reveal it first so the user sees what will run.
+                    if (root.scrollable && FormViewport.bottom > FormViewport.top
+                        && (root.absolute-position.y < FormViewport.top
+                        || root.absolute-position.y + root.height > FormViewport.bottom)) {
+                        FormViewport.reveal(root.absolute-position.y, root.height);
+                        return accept;
+                    }
+                    root.clicked();
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if keys.has-focus && root.enabled: Rectangle {
+        x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+        border-width: 1px; border-radius: Theme.r-sm;
+        border-color: root.primary || Theme.retro ? Theme.bg : Theme.azure-bright;
+    }
+}
+
+component FormAction inherits Action {
+    scrollable: true;
+}
+
+component Caption inherits Text {
+    color: Theme.muted;
+    font-size: 12px;
+    font-weight: Theme.w-med;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Trend inherits Surface {
+    in property <string> title;
+    in property <string> rate;
+    in property <string> total;
+    in property <color> tint;
+    in property <[float]> samples;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s2;
+        Caption { text: root.title; }
+        Text { text: root.rate; color: root.tint; font-size: 21px; font-weight: Theme.w-bold; overflow: elide; }
+        Rectangle {
+            height: 36px;
+            HorizontalLayout {
+                spacing: 2px;
+                for level in root.samples: Rectangle {
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        y: parent.height - self.height;
+                        width: parent.width;
+                        height: max(2px, parent.height * level);
+                        border-radius: 2px;
+                        background: root.tint;
+                        opacity: level > 0 ? 0.85 : 0.20;
+                    }
+                }
+            }
+        }
+        Text { text: root.total + " total"; color: Theme.muted; font-size: Theme.t-body; overflow: elide; }
+    }
+}
+
+component Metric inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    horizontal-stretch: 1;
+    spacing: Theme.s1;
+    Caption { text: root.label; }
+    Text { text: root.value; color: Theme.text-hi; font-size: Theme.t-lead; font-weight: Theme.w-med; overflow: elide; }
+}
+
 export component AppWindow inherits Window {
     // Reflect connection state in the titlebar / taskbar entry.
-    title: root.running ? "Mirage - Connected"
-        : root.starting ? "Mirage - Connecting"
-        : root.is-error ? "Mirage - Disconnected"
-        : "Mirage";
+    title: "Mirage - " + root.state-label;
     icon: @image-url("../assets/icon.png");
     default-font-size: Theme.t-lead;
-    preferred-width: 480px;
-    preferred-height: 780px;
+    preferred-width: 520px;
+    preferred-height: 796px;
     min-width: 420px;
-    min-height: 620px;
+    min-height: 550px;
     background: root.bg;
+    init => { FormViewport.bottom = root.height; }
+    changed height => { FormViewport.bottom = root.height; }
 
     // ---- Inputs driven from Rust ----
     in-out property <string> invite;
+    in-out property <string> reality-sni;
     in-out property <string> config-path;
-    in property <string> daemon-state: "stopped";    // stopped|starting|running|error
+    in-out property <bool> file-mode: true;
+    in-out property <bool> save-form: false;
+    in-out property <bool> replace-pending: false;
+    in-out property <bool> checking: false;
+    in-out property <string> notice;
+    in-out property <int> page: 0;
+    in-out property <length> scroll-offset <=> FormViewport.offset;
+    property <length> tab-width: (root.width - 2 * Theme.s5 - 2 * Theme.s1) / 3;
+    in-out property <bool> log-paused: false;
+    in-out property <bool> filter-log: false;
+    in-out property <bool> show-support: false;
+    in-out property <string> support-text;
+    in-out property <string> support-feedback;
+    in property <bool> egress-verified;
+    in property <bool> status-stale;
+    in property <bool> status-incompatible;
+    in property <bool> status-unverified;
+    out property <bool> status-hidden: root.status-stale || root.status-incompatible || root.status-unverified;
+    in property <string> bits-up;
+    in property <string> rate-window;
+    in property <string> bits-down;
+    in property <string> total-up;
+    in property <string> total-down;
+    in property <[float]> history-up;
+    in property <[float]> history-down;
+    property <bool> show-bits: false;
+    property <string> deleting: "";
+    property <bool> confirm-paranoid: false;
+    out property <bool> connected: root.running && root.egress-verified && !root.status-hidden;
+    out property <string> state-label: root.stopping ? "Stopping"
+        : root.status-unverified ? "Client not verified"
+        : root.status-incompatible ? "Incompatible status"
+        : root.status-stale ? "Status unavailable"
+        : root.connected ? "Connected"
+        : root.running ? "Proxy ready"
+        : root.starting ? "Starting"
+        : root.is-error ? "Disconnected" : "Offline";
+    property <bool> form-ready: root.file-mode ? root.config-path != "" : root.invite != "" && root.reality-sni != "";
+    property <bool> ready: root.form-ready && !root.checking && !root.starting && !root.stopping;
+    function reset-feedback() {
+        root.replace-pending = false;
+        root.profile-error = "";
+        root.notice = "";
+    }
+    function change-page(index: int) {
+        root.page = index;
+        root.show-support = false;
+        root.support-text = "";
+        root.support-feedback = "";
+        root.scroll-offset = 0px;
+        root.deleting = "";
+        root.confirm-paranoid = false;
+        root.reset-feedback();
+        if (index == 2) { root.refresh-log(); }
+    }
+
+    in property <string> daemon-state: "stopped";    // stopped|starting|running|stopping|error
     in property <string> error-text;
     in property <string> bind-addr;
+    in property <string> listener-note;
     in property <string> sessions;
     in property <string> uptime;
     in property <string> mux;
@@ -322,45 +496,31 @@ export component AppWindow inherits Window {
     in property <[ProfileRow]> profiles;
     in property <string> active-profile;
     in-out property <string> profile-name;
+    in-out property <string> profile-error;
 
     // ---- Built-in file browser state ----
     in-out property <bool> show-browser: false;
     in property <string> browser-path;
     in property <[BrowserEntry]> browser-entries;
+    in-out property <int> browser-index: 0;
+    in-out property <length> browser-offset: 0px;
+    in property <bool> browser-error;
 
     // ---- Local UI state ----
-    in-out property <bool> show-log: false;
+    // Activity has a dedicated view.
     in-out property <bool> show-connect: false;      // reveal connect form while running
     property <bool> pulse: false;                    // drives the orb breath
-    // Easter egg: consecutive taps on the connection orb. Resets on a pause, so
-    // the trigger is five DELIBERATE clicks rather than five accumulated over a
-    // session - otherwise a fidgety user re-skins their app by accident and has
-    // no idea what they did or how to undo it.
+    // Five taps on the orb within ten seconds toggle the retro theme.
     property <int> retro-taps: 0;
-    // The window starts at the FIRST tap and is not restarted per tap.
-    //
-    // The obvious spelling - `running = false; running = true;` inside the click
-    // handler - silently does nothing: Slint 1.9's Timer exposes only `interval`,
-    // `running` and `triggered` (no `restart()`), `running` is an `in` property,
-    // and both assignments collapse into one evaluation. So the timer kept
-    // counting from the first tap and wiped the counter mid-sequence; five clicks
-    // had to land inside 1.4 s or nothing happened, which is why it looked dead.
-    //
-    // Binding `running` to an expression is the reliable form: it flips false ->
-    // true when the first tap lands and false again when the counter clears.
-    // 10 s, not 3. The window runs from the FIRST tap, and a person clicking five
-    // times deliberately - looking at the thing between clicks - takes four or
-    // five seconds. At 3 s it reset before they arrived and the egg looked dead.
-    // The automated test passed only because it clicked every 350 ms, i.e. faster
-    // than anyone actually does it.
+    // The first tap starts a fixed window. Slint 1.9 coalesces assignments
+    // to `running` within one handler, so toggling it cannot restart the timer.
+    // Allow enough time for deliberate clicks between visual updates.
     tap-window := Timer {
         interval: 10000ms;
         running: root.retro-taps > 0;
         triggered => { root.retro-taps = 0; }
     }
-    // Bumped on every tap so the orb visibly answers each click. Doubles as the
-    // diagnostic: if the orb does not twitch when clicked, the TouchArea is not
-    // receiving events and the counter is not the problem.
+    // Briefly animate the orb to confirm that the TouchArea received the tap.
     property <bool> tap-kick: false;
     tap-kick-timer := Timer {
         interval: 140ms;
@@ -370,6 +530,11 @@ export component AppWindow inherits Window {
 
     // ---- Events to Rust ----
     callback start();
+    callback check-file();
+    callback cancel-check();
+    callback preview-support();
+    callback copy-support();
+    callback refresh-log();
     callback stop();
     callback reconnect();
     callback rediscover();
@@ -380,12 +545,13 @@ export component AppWindow inherits Window {
     callback browser-enter(string);
     callback browser-pick(string);
     callback browser-cancel();
-    callback save-profile();
-    callback load-profile(string);
+    callback save-profile(bool);
+    callback load-profile(string, bool);
     callback delete-profile(string);
 
     property <bool> running: root.daemon-state == "running";
     property <bool> starting: root.daemon-state == "starting";
+    property <bool> stopping: root.daemon-state == "stopping";
     property <bool> is-error: root.daemon-state == "error";
     property <bool> stopped: root.daemon-state == "stopped" || root.daemon-state == "error";
 
@@ -408,7 +574,9 @@ export component AppWindow inherits Window {
 
     // Orb / state colour follows the daemon state.
     // One source for the orb, the header pill dot and the status text.
-    property <color> state-color: root.running ? Theme.state-ok
+    property <color> state-color: root.status-hidden || root.stopping ? Theme.state-busy
+        : root.connected ? Theme.state-ok
+        : root.running ? Theme.azure
         : root.starting ? Theme.state-busy
         : root.is-error ? Theme.state-bad
         : Theme.state-idle;
@@ -416,174 +584,184 @@ export component AppWindow inherits Window {
     // Gentle breath for the connection orb (only animates while connected).
     Timer {
         interval: Theme.breath;
-        running: root.running;
+        running: root.connected;
         triggered => { root.pulse = !root.pulse; }
     }
 
-    VerticalLayout {
-        // ===== Fixed header =====
+    if !root.show-browser: VerticalLayout {
         Rectangle {
-            background: root.surface-2;
-            height: 56px;
+            height: FormViewport.header;
             HorizontalLayout {
                 padding-left: Theme.s5;
-                padding-right: Theme.s4;
-                spacing: Theme.s3;
+                padding-right: Theme.s5;
+                spacing: 10px;
                 Image {
                     source: @image-url("../assets/mark.png");
-                    width: 26px;
-                    height: 26px;
+                    width: 30px; height: 30px;
                     y: (parent.height - self.height) / 2;
                 }
                 Text {
-                    text: "MIRAGE";
-                    color: root.text-hi;
-                    font-size: Theme.t-stat;
-                    font-weight: Theme.w-bold;
-                    vertical-alignment: center;
+                    text: "Mirage"; color: Theme.on-bg; font-size: 22px;
+                    font-weight: Theme.w-bold; vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                // Profile / state pill.
-                Rectangle {
-                    y: (parent.height - self.height) / 2;
+                Surface {
+                    radius: Theme.r-pill;
+                    width: status-name.preferred-width + 40px;
                     height: 30px;
-                    border-radius: self.height / 2;
-                    background: root.surface;
-                    border-width: 1px;
-                    border-color: root.line;
+                    y: (parent.height - self.height) / 2;
                     HorizontalLayout {
-                        padding-left: Theme.s3;
-                        padding-right: Theme.s3;
-                        spacing: Theme.s2;
+                        padding-left: Theme.s3; padding-right: Theme.s3; spacing: Theme.s2;
                         Rectangle {
                             width: 8px; height: 8px; border-radius: 4px;
                             y: (parent.height - self.height) / 2;
                             background: root.state-color;
                         }
-                        Text {
-                            text: root.active-profile != "" ? root.active-profile
-                                : root.running ? "Connected"
-                                : root.starting ? "Connecting"
-                                : root.is-error ? "Error" : "Not connected";
-                            color: root.muted;
-                            font-size: Theme.t-body;
-                            vertical-alignment: center;
-                        }
+                        status-name := Caption { text: root.state-label; color: Theme.text-hi; }
                     }
                 }
             }
         }
-        Rectangle { height: 1px; background: root.line; }
 
-        // ===== Scrollable body =====
-        ScrollView {
+        HorizontalLayout {
+            spacing: Theme.s1;
+            padding-left: Theme.s5;
+            padding-right: Theme.s5;
+            Action { label: "Connection"; width: root.tab-width; flat: true; selected: root.page == 0;
+                enabled: !root.checking; clicked => { root.change-page(0); } }
+            Action { label: "Profiles" + (root.profiles.length > 0 ? "  " + root.profiles.length : "");
+                width: root.tab-width; flat: true; selected: root.page == 1; enabled: !root.checking;
+                clicked => { root.change-page(1); } }
+            Action { label: "Activity"; width: root.tab-width; flat: true; selected: root.page == 2;
+                enabled: !root.checking; clicked => { root.change-page(2); } }
+        }
+
+        Rectangle { height: Theme.s4; }
+        Rectangle { height: 1px; background: Theme.line; }
+
+        if root.page != 2: ScrollView {
+            viewport-y <=> root.scroll-offset;
             vertical-stretch: 1;
-            VerticalBox {
+            VerticalLayout {
                 padding: Theme.s5;
                 spacing: Theme.s4;
-                // Pack content at the top; a sparse (disconnected) screen leaves the
-                // slack at the bottom instead of a dead gap floating in the middle.
                 alignment: LayoutAlignment.start;
 
-                // ---- Connection hero: the orb + state ----
-                VerticalLayout {
-                    spacing: Theme.s3;
-                    padding-top: Theme.s2;
-                    padding-bottom: Theme.s1;
-                    // Orb: layered concentric glow, a crisp definition ring, and a
-                    // breathing ring while connected. State colour cross-fades on
-                    // connect/disconnect so nothing snaps.
+                if root.checking: Surface {
+                    fill: Theme.accent-wash;
+                    HorizontalLayout {
+                        padding: Theme.s3;
+                        spacing: Theme.s2;
+                        Text {
+                            text: "Checking file locally…";
+                            color: Theme.text-hi;
+                            font-size: Theme.t-body;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                        cancel-request := FormAction {
+                            label: "Cancel check"; small: true; escape-activates: true;
+                            // Defer until the newly inserted row has a position.
+                            property <bool> focus-pending: true;
+                            Timer {
+                                running: cancel-request.focus-pending;
+                                interval: 0ms;
+                                triggered => {
+                                    cancel-request.focus-pending = false;
+                                    if (root.checking) { cancel-request.focus(); }
+                                }
+                            }
+                            clicked => { root.cancel-check(); }
+                        }
+                    }
+                }
+                if root.page == 0: Surface {
+                    fill: Theme.retro ? Theme.surface : #15213a;
+                    radius: Theme.r-lg;
+                    flat-border: Theme.retro ? Theme.line : #2d4164;
+                    clip: true;
+                    min-height: 136px;
+                    // The illustration is decorative. State is always written out
+                    // and only the fresh, verified status can show a green dot.
+                    if !Theme.retro: Image {
+                        source: @image-url("../assets/horizon.svg");
+                        image-fit: fill;
+                        width: min(260px, parent.width * 0.6);
+                        height: parent.height - 2px;
+                        x: parent.width - self.width - 1px;
+                        y: 1px;
+                        opacity: root.status-hidden || root.is-error ? 0.38 : 1;
+                        accessible-role: none;
+                    }
+                    VerticalLayout {
+                        padding-left: Theme.s5;
+                        padding-top: Theme.s4;
+                        padding-bottom: Theme.s4;
+                        padding-right: Theme.retro ? 76px : min(186px, root.width * 0.36);
+                        spacing: Theme.s2;
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            alignment: LayoutAlignment.start;
+                            Rectangle {
+                                width: 8px; height: 8px; border-radius: 4px;
+                                y: (parent.height - self.height) / 2;
+                                background: root.state-color;
+                            }
+                            Text {
+                                text: root.status-hidden ? "STATUS CHECK"
+                                    : root.stopping || root.starting ? "LOCAL CLIENT"
+                                    : root.connected ? "HANDSHAKE VERIFIED"
+                                    : root.running ? "LOCAL PROXY"
+                                    : root.is-error ? "CONNECTION ISSUE"
+                                    : root.profiles.length > 0 ? "WELCOME BACK" : "GET STARTED";
+                                color: Theme.retro ? Theme.text-hi : root.connected ? #77efd7 : #abd1ff;
+                                font-size: 11px; font-weight: Theme.w-bold; letter-spacing: 1.1px;
+                            }
+                        }
+                        Text {
+                            text: root.stopping ? "Disconnecting"
+                                : root.status-unverified ? "Client not verified"
+                                : root.status-incompatible ? "Check versions"
+                                : root.status-stale ? "Status unavailable"
+                                : root.running && root.active-profile != "" ? root.active-profile
+                                : root.connected ? "Tunnel connected"
+                                : root.running ? "Ready for apps"
+                                : root.starting ? "Connecting"
+                                : root.is-error ? "Connection stopped"
+                                : root.profiles.length > 0 ? "Choose a connection" : "Set up Mirage";
+                            color: Theme.text-hi; font-size: 22px;
+                            font-weight: Theme.w-bold; overflow: elide;
+                        }
+                        Text {
+                            text: root.stopping ? "Waiting for the local client to exit."
+                                : root.status-unverified ? "Mirage could not match the local reply to the client it started."
+                                : root.status-incompatible ? "Use the desktop app and client from the same release."
+                                : root.status-stale ? "Retrying automatically. Check Activity for details."
+                                : root.connected ? "Your tunnel is ready. Check that your app uses the Mirage proxy."
+                                : root.running ? "Set the proxy in your app to start a tunnel. No handshake verified yet."
+                                : root.starting ? "Waiting for the local proxy to start."
+                                : root.is-error ? "Review the message below and try again."
+                                : root.profiles.length > 0 ? "Open Profiles to reconnect, or enter new settings below."
+                                : "Use a client file or a private invite from your bridge operator.";
+                            color: Theme.retro ? Theme.muted : #c4d4eb;
+                            font-size: Theme.t-body; wrap: word-wrap;
+                        }
+                    }
                     Rectangle {
-                        height: 104px;
-                        // Soft outer glow.
-                        Rectangle {
-                            width: 104px; height: 104px; border-radius: 52px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            background: root.state-color;
-                            opacity: 0.10;
-                            animate background { duration: Theme.fade; }
-                        }
-                        // Crisp definition ring (always present, gives the orb an edge).
-                        Rectangle {
-                            width: 72px; height: 72px; border-radius: 36px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            border-width: 1px;
-                            border-color: root.state-color;
-                            opacity: 0.30;
-                            animate border-color { duration: Theme.fade; }
-                        }
-                        // Breathing ring (only while connected).
-                        if root.running: Rectangle {
-                            width: root.pulse ? 92px : 60px;
-                            height: root.pulse ? 92px : 60px;
-                            border-radius: self.width / 2;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            border-width: 2px;
-                            border-color: Theme.state-ok;
-                            opacity: root.pulse ? 0.0 : 0.55;
+                        width: 68px; height: 68px;
+                        x: parent.width - min(260px, parent.width * 0.6) * 0.28 - self.width / 2;
+                        y: parent.height * 0.43 - self.height / 2;
+                        if root.connected || root.tap-kick || Theme.retro: Rectangle {
+                            width: root.tap-kick ? 28px : root.pulse ? 65px : 40px;
+                            height: self.width; border-radius: self.width / 2;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                            border-width: 2px; border-color: Theme.retro ? Theme.azure : #cefef9;
+                            opacity: root.pulse && !Theme.retro ? 0 : 0.75;
                             animate width, height, opacity { duration: Theme.breath; easing: ease-in-out; }
                         }
-                        // Core glow.
-                        Rectangle {
-                            width: 34px; height: 34px; border-radius: 17px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            background: root.state-color;
-                            opacity: 0.30;
-                            animate background { duration: Theme.fade; }
-                        }
-                        // Core. Nudges outward on hover so the orb feels alive to
-                        // the cursor - the only hint that it is clickable at all.
-                        Rectangle {
-                            width: root.tap-kick ? 26px : (orb-ta.has-hover ? 19px : 16px);
-                            height: root.tap-kick ? 26px : (orb-ta.has-hover ? 19px : 16px);
-                            border-radius: self.width / 2;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            background: root.state-color;
-                            animate background { duration: Theme.fade; }
-                            animate width, height { duration: Theme.quick; easing: ease-out; }
-                        }
-
-                        // ---- Easter egg: five taps on the orb -> Windows 98 ----
-                        //
-                        // Deliberately undiscoverable by accident. One stray click
-                        // does nothing visible; the reveal only starts on the third
-                        // tap, so someone poking at the orb gets a nudge before the
-                        // whole app changes out from under them. Taps reset after
-                        // 1.4 s of stillness, so five DELIBERATE clicks are needed,
-                        // not five clicks spread over a session.
-                        // Sized to the orb, not to the row.
-                        //
-                        // This briefly filled the whole hero row while chasing what
-                        // turned out to be a Wayland input bug (see
-                        // `prefer_xwayland` in main.rs) - which made the entire
-                        // width of the window clickable, so the theme could be
-                        // toggled from empty space nowhere near the orb.
-                        //
-                        // 84px matches the visible definition ring (72px) plus a
-                        // little slop: big enough to hit comfortably, small enough
-                        // that it is unmistakably the orb you are clicking.
-                        orb-ta := TouchArea {
-                            width: 84px;
-                            height: 84px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            // `pointer-event` on DOWN rather than `clicked`.
-                            //
-                            // Kept as belt-and-braces, not as a diagnosis. The orb
-                            // sits inside a ScrollView (a Flickable), which can
-                            // treat press-move-release as a drag and swallow a
-                            // child's `clicked`; counting the press happens before
-                            // anything can decide the gesture was a scroll. That
-                            // was a plausible theory for the dead orb and it was
-                            // NOT the cause - the cause was Wayland pointer input
-                            // never reaching the widget at all. Retained because
-                            // press-counting is strictly more robust here, but do
-                            // not read it as an explanation of anything.
+                        TouchArea {
                             pointer-event(ev) => {
                                 if (ev.kind == PointerEventKind.down) {
                                     root.retro-taps += 1;
@@ -595,547 +773,548 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        // Countdown pips: appear from tap 3, so the last two taps
-                        // are visibly a countdown rather than a mystery.
-                        if root.retro-taps >= 1: HorizontalLayout {
-                            y: parent.height - 6px;
-                            alignment: center;
-                            spacing: Theme.s1;
-                            for i in [0, 1, 2, 3, 4]: Rectangle {
-                                width: 4px; height: 4px; border-radius: 2px;
-                                background: i < root.retro-taps ? root.azure : root.line;
-                            }
-                        }
-                    }
-                    Text {
-                        text: root.running ? "Connected"
-                            : root.starting ? "Establishing tunnel"
-                            : root.is-error ? "Disconnected" : "Not connected";
-                        color: Theme.on-bg;
-                        font-size: Theme.t-title;
-                        font-weight: Theme.w-bold;
-                        horizontal-alignment: center;
-                    }
-                    // SOCKS address as a click-to-copy pill (with a brief "copied" flash).
-                    if root.running: HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            border-radius: Theme.r-sm;
-                            background: copy-ta.pressed ? root.surface-2
-                                : (copy-ta.has-hover ? root.surface : transparent);
-                            animate background { duration: Theme.quick; }
-                            copy-ta := TouchArea { clicked => { root.copy-bind(); } }
-                            HorizontalLayout {
-                                padding-left: Theme.s2; padding-right: Theme.s2;
-                                padding-top: Theme.s1; padding-bottom: Theme.s1;
-                                spacing: Theme.s2;
-                                Text {
-                                    // socks5h:// (not socks5://) so apps resolve DNS at the
-                                    // bridge, over the tunnel - never leaking queries locally.
-                                    text: root.copied ? "copied to clipboard" : "socks5h://" + root.bind-addr;
-                                    color: root.copied ? root.accent : root.muted;
-                                    font-size: Theme.t-body;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: root.copied ? "" : "copy";
-                                    color: copy-ta.has-hover ? root.azure : root.line-2;
-                                    font-size: Theme.t-micro;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                    if root.running && root.via-carrier != "": Text {
-                        text: "via " + root.via-carrier + (root.paranoid ? " + Proteus" : "")
-                            + (root.via-bridge != "" ? " - bridge " + root.via-bridge : "");
-                        color: root.azure-bright;
-                        font-size: Theme.t-small;
-                        horizontal-alignment: center;
                     }
                 }
-
-                // ---- Control row (connected) ----
-                if root.running: HorizontalLayout {
-                    spacing: Theme.s2;
-                    // Re-discover (disabled + relabelled while a walk is in flight)
-                    Rectangle {
-                        height: 46px;
-                        horizontal-stretch: 1;
-                        border-radius: Theme.r-md;
-                        background: rd-touch.pressed && !root.discovery-active ? root.surface-2 : root.surface;
-                        border-width: 1px;
-                        border-color: root.discovery-active ? root.line
-                            : (rd-touch.has-hover ? root.azure : root.line);
-                        animate background, border-color { duration: Theme.quick; }
-                        rd-touch := TouchArea {
-                            enabled: !root.discovery-active;
-                            clicked => { root.rediscover(); }
+                if root.page == 0 && (root.running || root.starting) && root.status-hidden: Surface {
+                    VerticalLayout {
+                        padding: Theme.s4;
+                        spacing: Theme.s3;
+                        Text {
+                            text: root.status-unverified ? "Check the local client" : "Connection status is uncertain";
+                            font-size: Theme.t-lead; font-weight: Theme.w-med;
+                            color: Theme.text-hi; wrap: word-wrap;
                         }
                         Text {
-                            text: root.discovery-active ? "Searching" : "Re-discover";
-                            color: root.discovery-active ? root.azure : root.text-hi;
-                            font-size: Theme.t-body; font-weight: Theme.w-med;
-                            opacity: root.discovery-active && root.pulse ? 0.6 : 1.0;
-                            animate opacity { duration: Theme.slow; }
+                            text: root.status-unverified
+                                ? "Another client may be using port 19443. Check that the port is free and that the desktop app and client came from the same download. Then select Reconnect."
+                                : "Mirage has hidden the proxy address and traffic totals until a fresh status arrives. Review local events or disconnect if you prefer to stop the client.";
+                            font-size: Theme.t-body; color: Theme.muted; wrap: word-wrap;
                         }
-                    }
-                    // Reconnect
-                    Rectangle {
-                        height: 46px;
-                        horizontal-stretch: 1;
-                        border-radius: Theme.r-md;
-                        background: rc-touch.pressed ? root.surface-2 : root.surface;
-                        border-width: 1px;
-                        border-color: rc-touch.has-hover ? root.azure : root.line;
-                        animate background, border-color { duration: Theme.quick; }
-                        rc-touch := TouchArea { clicked => { root.reconnect(); } }
-                        Text {
-                            text: "Reconnect";
-                            color: root.text-hi; font-size: Theme.t-body; font-weight: Theme.w-med;
-                        }
-                    }
-                    // Paranoid (toggle)
-                    Rectangle {
-                        height: 46px;
-                        horizontal-stretch: 1;
-                        border-radius: Theme.r-md;
-                        background: root.paranoid ? Theme.accent-wash : (pn-touch.pressed ? root.surface-2 : root.surface);
-                        border-width: 1px;
-                        border-color: root.paranoid ? root.azure : (pn-touch.has-hover ? root.azure : root.line);
-                        animate background, border-color { duration: Theme.quick; }
-                        pn-touch := TouchArea { clicked => { root.toggle-paranoid(); } }
-                        Text {
-                            text: "Paranoid";
-                            color: root.paranoid ? root.azure : root.text-hi;
-                            font-size: Theme.t-body; font-weight: Theme.w-med;
-                        }
+                        FormAction { label: "Review activity"; enabled: !root.checking; clicked => { root.change-page(2); } }
                     }
                 }
-
-                // Disconnect (connected) - subordinate, full-width, coral text.
-                if root.running || root.starting: Rectangle {
-                    height: 38px;
-                    border-radius: Theme.r-md;
-                    background: dc-touch.pressed ? Theme.danger-sink : root.surface-2;
-                    border-width: 1px;
-                    border-color: root.line;
-                    dc-touch := TouchArea { clicked => { root.stop(); } }
-                    Text { text: "Disconnect"; color: root.coral; font-size: Theme.t-body; font-weight: Theme.w-med; }
-                }
-
-                // ---- Live throughput (up = azure, down = violet) ----
-                if root.running: HorizontalLayout {
-                    spacing: Theme.s2;
-                    Rectangle {
-                        horizontal-stretch: 1; height: 54px; border-radius: Theme.r-md;
-                        background: root.surface; border-width: 1px; border-color: root.line;
-                        HorizontalLayout {
-                            padding-left: Theme.s3; padding-right: Theme.s3; spacing: Theme.s2;
-                            Text { text: "Up"; color: root.muted; font-size: Theme.t-small; font-weight: Theme.w-bold; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text { text: root.throughput-up; color: root.azure; font-size: Theme.t-stat; font-weight: Theme.w-bold; vertical-alignment: center; }
-                        }
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1; height: 54px; border-radius: Theme.r-md;
-                        background: root.surface; border-width: 1px; border-color: root.line;
-                        HorizontalLayout {
-                            padding-left: Theme.s3; padding-right: Theme.s3; spacing: Theme.s2;
-                            Text { text: "Down"; color: root.muted; font-size: Theme.t-small; font-weight: Theme.w-bold; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text { text: root.throughput-down; color: root.violet; font-size: Theme.t-stat; font-weight: Theme.w-bold; vertical-alignment: center; }
-                        }
-                    }
-                }
-
-                // ---- Error banner ----
-                if root.error-text != "": Rectangle {
-                    border-radius: Theme.r-md;
-                    background: Theme.danger-wash;
-                    border-width: 1px;
-                    border-color: Theme.danger-line;
-                    VerticalBox {
+                if root.page == 0 && root.error-text != "": Surface {
+                    fill: Theme.danger-wash; flat-border: Theme.danger-line;
+                    VerticalLayout {
                         padding: Theme.s3;
-                        Text { text: root.error-text; color: root.coral; font-size: Theme.t-body; wrap: word-wrap; }
+                        Text { text: root.error-text; color: Theme.coral; font-size: Theme.t-body; wrap: word-wrap; }
                     }
                 }
-
-                // ---- Connect form (idle, or when revealed while running) ----
-                if root.stopped || root.show-connect: Surface {
+                if root.profile-error != "" || root.notice != "": Surface {
+                    fill: root.profile-error != "" ? Theme.danger-wash : Theme.accent-wash;
+                    flat-border: root.profile-error != "" ? Theme.danger-line : Theme.line;
+                    VerticalLayout {
+                        padding: Theme.s3;
+                        Text {
+                            text: root.profile-error != "" ? root.profile-error : root.notice;
+                            color: root.profile-error != "" ? Theme.coral : Theme.text-hi;
+                            font-size: Theme.t-body; wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.page == 0 && (root.running || root.starting): HorizontalLayout {
+                    spacing: Theme.s2;
+                    if root.running && root.show-connect: FormAction { label: "Back to connection"; enabled: !root.checking;
+                        clicked => { root.show-connect = false; root.change-page(0); } }
+                    if (root.running && !root.show-connect) || (root.starting && root.status-hidden): FormAction { label: "Reconnect"; enabled: !root.checking; clicked => { root.reconnect(); } }
+                    FormAction { label: root.starting && !root.status-hidden ? "Cancel" : "Disconnect"; danger: true; clicked => { root.stop(); } }
+                }
+                if root.page == 0 && (root.stopped || (root.show-connect && root.running)): Surface {
                     radius: Theme.r-lg;
-                    fill: root.surface;
-                    flat-border: root.line;
-                    VerticalBox {
+                    VerticalLayout {
                         padding: Theme.s5;
                         spacing: Theme.s3;
-                        Text { text: "New connection"; font-weight: Theme.w-bold; color: root.text-hi; }
-                        Text {
-                            text: "Paste an invite (mirage://...) or point to a client.json.";
-                            color: root.muted; font-size: Theme.t-body; wrap: word-wrap;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            FormAction {
+                                label: "Config file"; selected: root.file-mode; enabled: !root.checking;
+                                clicked => { root.file-mode = true; root.reset-feedback(); }
+                            }
+                            FormAction {
+                                label: "Invite"; selected: !root.file-mode; enabled: !root.checking;
+                                clicked => { root.file-mode = false; root.reset-feedback(); }
+                            }
                         }
-                        invite-edit := Field {
-                            placeholder: "mirage://...";
-                            text <=> root.invite;
-                            accepted => {
-                                if (root.invite != "" || root.config-path != "") {
-                                    root.show-connect = false;
-                                    root.start();
+                        if root.file-mode: VerticalLayout {
+                            spacing: Theme.s2;
+                            Caption { text: "Client configuration"; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Field {
+                                    placeholder: "Path to client.json";
+                                    text <=> root.config-path;
+                                    horizontal-stretch: 1;
+                                    enabled: !root.checking;
+                                    edited => { root.reset-feedback(); }
+                                    accepted => { if (root.ready) { root.start(); } }
+                                }
+                                FormAction {
+                                    width: 88px; label: "Browse"; enabled: !root.checking;
+                                    primary: root.config-path == "";
+                                    clicked => { root.browse(); }
+                                }
+                            }
+                            Text {
+                                text: "Mirage checks this file on your device before connecting.";
+                                color: Theme.muted; font-size: Theme.t-body; wrap: word-wrap;
+                            }
+                        }
+                        if !root.file-mode: VerticalLayout {
+                            spacing: Theme.s2;
+                            Caption { text: "Private invite"; }
+                            Field {
+                                placeholder: "Paste your mirage:// invite";
+                                secret: true; text <=> root.invite;
+                                edited => { root.reset-feedback(); }
+                                accepted => { if (root.ready) { root.start(); } }
+                            }
+                            Caption { text: "Reality SNI hostname"; }
+                            Field {
+                                placeholder: "Hostname from your operator";
+                                text <=> root.reality-sni;
+                                edited => { root.reset-feedback(); }
+                                accepted => { if (root.ready) { root.start(); } }
+                            }
+                            Text {
+                                text: "Use a hostname without a scheme, path or port. For other carriers, use Config file.";
+                                color: Theme.muted; font-size: Theme.t-body; wrap: word-wrap;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            if root.file-mode: FormAction {
+                                label: "Check file"; enabled: root.ready;
+                                clicked => { root.check-file(); }
+                            }
+                            FormAction {
+                                label: root.running ? "Switch connection" : root.is-error ? "Try again" : "Connect";
+                                primary: true; enabled: root.ready;
+                                clicked => { root.start(); }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            FormAction {
+                                label: root.save-form ? "Cancel save" : "Save as profile";
+                                enabled: !root.checking;
+                                small: true; flat: true;
+                                clicked => { root.save-form = !root.save-form; root.reset-feedback(); }
+                            }
+                            FormAction {
+                                label: "Clear form"; enabled: !root.checking;
+                                small: true; flat: true;
+                                clicked => {
+                                    root.invite = ""; root.reality-sni = ""; root.config-path = "";
+                                    root.profile-name = ""; root.save-form = false; root.reset-feedback();
                                 }
                             }
                         }
-                        HorizontalBox {
+                        if root.save-form: VerticalLayout {
                             spacing: Theme.s2;
-                            path-edit := Field {
-                                placeholder: "or select a client.json";
-                                text <=> root.config-path;
-                                horizontal-stretch: 1;
-                                accepted => {
-                                    if (root.invite != "" || root.config-path != "") {
-                                        root.show-connect = false;
-                                        root.start();
-                                    }
-                                }
-                            }
-                            Surface {
-                                width: 92px; height: Theme.h-control; radius: Theme.r-md;
-                                pressed: br-touch.pressed;
-                                fill: Theme.retro ? Theme.surface
-                                    : (br-touch.pressed ? root.surface-2
-                                    : (br-touch.has-hover ? Theme.btn-2-lift : Theme.btn-2));
-                                flat-border: transparent;
-                                animate background { duration: Theme.quick; }
-                                br-touch := TouchArea { clicked => { root.browse(); } }
-                                Text { text: "Browse"; color: root.text-hi; font-size: Theme.t-body; }
-                            }
-                        }
-                        HorizontalBox {
-                            spacing: Theme.s2;
-                            name-edit := Field {
-                                placeholder: "Name to save this as a profile";
-                                text <=> root.profile-name;
-                                horizontal-stretch: 1;
-                            }
-                            Surface {
-                                width: 92px; height: Theme.h-control; radius: Theme.r-md;
-                                pressed: sv-touch.pressed;
-                                fill: Theme.retro ? Theme.surface
-                                    : (sv-touch.pressed ? root.surface-2
-                                    : (sv-touch.has-hover ? Theme.btn-2-lift : Theme.btn-2));
-                                flat-border: transparent;
-                                animate background { duration: Theme.quick; }
-                                opacity: (root.profile-name != "" && (root.invite != "" || root.config-path != "")) ? 1.0 : 0.55;
-                                sv-touch := TouchArea {
-                                    clicked => {
-                                        if (root.profile-name != "" && (root.invite != "" || root.config-path != "")) {
-                                            root.save-profile();
+                            Caption { text: "Profile name"; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                name-field := Field {
+                                    property <bool> focus-pending: true;
+                                    Timer {
+                                        running: name-field.focus-pending;
+                                        interval: 0ms;
+                                        triggered => {
+                                            name-field.focus-pending = false;
+                                            if (root.save-form && name-field.enabled) {
+                                                FormViewport.reveal(name-field.absolute-position.y, name-field.height);
+                                                name-field.focus();
+                                            }
                                         }
                                     }
+                                    text <=> root.profile-name;
+                                    placeholder: "Name this connection";
+                                    horizontal-stretch: 1; enabled: !root.checking;
+                                    edited => { root.reset-feedback(); }
+                                    accepted => { if (root.profile-name != "" && root.ready && !root.replace-pending) { root.save-profile(false); } }
                                 }
-                                Text { text: "Save"; color: root.text-hi; font-size: Theme.t-body; }
+                                FormAction {
+                                    label: "Save"; width: 88px;
+                                    primary: true;
+                                    enabled: root.profile-name != "" && root.ready && !root.replace-pending;
+                                    clicked => { root.save-profile(false); }
+                                }
                             }
-                        }
-                        // Primary action. The not-yet-usable state is a QUIET
-                        // control, not a faded bright one: dimming a saturated
-                        // azure to 45% produced a muddy half-blue that reads as
-                        // "this button is broken" rather than "fill something in
-                        // first". Unavailable should look calm, not damaged.
-                        Surface {
-                            property <bool> ready: root.invite != "" || root.config-path != "";
-                            height: Theme.h-control;
-                            radius: Theme.r-md;
-                            pressed: cn-touch.pressed;
-                            // Retro has no "primary blue" - a 98 dialog's default
-                            // button is the same grey face with a heavier outline,
-                            // so the accent fill is dropped rather than recoloured.
-                            fill: Theme.retro ? Theme.surface
-                                : (!self.ready ? Theme.surface-2
-                                : (cn-touch.pressed ? root.azure.darker(0.25)
-                                : (cn-touch.has-hover ? root.azure-bright : root.azure)));
-                            flat-border: self.ready ? transparent : Theme.line;
-                            animate background { duration: Theme.quick; }
-                            cn-touch := TouchArea {
-                                enabled: parent.ready;
-                                clicked => {
-                                    root.show-connect = false;
-                                    root.start();
+                            if root.replace-pending: VerticalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "A profile with this name already exists. Replace its settings?";
+                                    color: Theme.text-hi; font-size: Theme.t-body; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    FormAction { label: "Keep existing"; small: true; enabled: !root.checking; clicked => { root.replace-pending = false; } }
+                                    FormAction { label: "Replace"; danger: true; small: true; enabled: !root.checking; clicked => { root.save-profile(true); } }
                                 }
                             }
                             Text {
-                                text: "Connect";
-                                color: Theme.retro ? (parent.ready ? Theme.text-hi : Theme.muted)
-                                    : (parent.ready ? Theme.on-accent : Theme.muted);
-                                font-weight: Theme.w-bold;
-                                font-size: Theme.t-lead;
-                                animate color { duration: Theme.quick; }
+                                text: root.file-mode ? "Saves the path only. Keep the file in its current location."
+                                    : "Saving stores the private invite and hostname on this device.";
+                                color: Theme.muted; font-size: Theme.t-body; wrap: word-wrap;
                             }
                         }
                     }
                 }
-
-                // ---- Profiles ----
-                if root.profiles.length > 0: VerticalLayout {
-                    spacing: Theme.s2;
-                    HorizontalLayout {
-                        Text {
-                            text: "PROFILES";
-                            color: Theme.on-bg-muted; font-size: Theme.t-micro; font-weight: Theme.w-bold;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        if root.running: Rectangle {
-                            width: 96px; height: 22px;
-                            pi-touch := TouchArea { clicked => { root.show-connect = !root.show-connect; } }
-                            Text {
-                                text: root.show-connect ? "close" : "+ Paste invite";
-                                color: root.azure; font-size: Theme.t-small; font-weight: Theme.w-med;
-                                horizontal-alignment: right; vertical-alignment: center;
-                            }
-                        }
+                if root.page == 0 && root.stopped && !root.is-error && root.profiles.length == 0 && !root.save-form: VerticalLayout {
+                    padding-left: Theme.s1; padding-right: Theme.s1; spacing: Theme.s1;
+                    Text { text: "After you connect"; color: Theme.on-bg; font-weight: Theme.w-med; font-size: Theme.t-body; }
+                    Text {
+                        text: "Copy the SOCKS address into your app’s proxy settings. Mirage shows Connected once it verifies a handshake. Other apps may still connect directly.";
+                        color: Theme.on-bg-muted; font-size: Theme.t-body; wrap: word-wrap;
                     }
-                    for p in root.profiles: Rectangle {
-                        height: 52px;
-                        border-radius: Theme.r-md;
-                        background: p.active ? Theme.surface-sel
-                            : (prow-touch.pressed ? root.surface-2
-                            : (prow-touch.has-hover ? Theme.surface-lift : root.surface));
-                        border-width: 1px;
-                        border-color: p.active ? root.azure
-                            : (prow-touch.has-hover ? root.line-2 : root.line);
-                        animate background, border-color { duration: Theme.quick; }
-                        prow-touch := TouchArea { clicked => { root.load-profile(p.name); } }
+                }
+                if root.page == 0 && root.running && !root.show-connect && !root.status-hidden: VerticalLayout {
+                    spacing: Theme.s4;
+                    Surface {
                         HorizontalLayout {
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s2;
                             spacing: Theme.s3;
-                            Rectangle {
-                                width: 9px; height: 9px; border-radius: 5px;
-                                y: (parent.height - self.height) / 2;
-                                background: p.active ? root.accent : root.line-2;
-                            }
+                            padding: Theme.s4;
                             VerticalLayout {
-                                alignment: center;
                                 horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: Theme.s1;
+                                Caption { text: root.listener-note == "" ? "SOCKS proxy  ·  Loopback" : "SOCKS proxy"; }
                                 Text {
-                                    text: p.name;
-                                    color: root.text-hi; font-size: Theme.t-body; font-weight: Theme.w-med;
+                                    text: root.bind-addr == "" ? "Check listener" : "socks5h://" + root.bind-addr;
+                                    color: Theme.text-hi; font-size: Theme.t-lead; font-weight: Theme.w-med;
                                     overflow: elide;
                                 }
-                                Text {
-                                    text: p.subtitle;
-                                    color: root.muted; font-size: Theme.t-micro; overflow: elide;
-                                }
                             }
-                            Text {
-                                text: p.active ? "connected" : "connect";
-                                color: p.active ? root.accent : root.muted;
-                                font-size: Theme.t-small;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {
-                                width: 28px; height: 28px; border-radius: Theme.r-sm;
-                                y: (parent.height - self.height) / 2;
-                                background: del-touch.pressed ? Theme.danger-sink : (del-touch.has-hover ? Theme.danger-lift : transparent);
-                                animate background { duration: Theme.quick; }
-                                del-touch := TouchArea { clicked => { root.delete-profile(p.name); } }
-                                Text {
-                                    text: "x";
-                                    color: del-touch.has-hover ? root.coral : root.muted;
-                                    font-size: Theme.t-lead;
-                                }
+                            FormAction {
+                                label: root.copied ? "Copied" : "Copy address";
+                                width: 120px;
+                                primary: true;
+                                enabled: root.bind-addr != "";
+                                clicked => { root.copy-bind(); }
                             }
                         }
                     }
-                }
-
-                // ---- Discovery ----
-                if root.running && root.channels.length > 0: VerticalLayout {
-                    spacing: Theme.s2;
-                    Text {
-                        text: "DISCOVERY";
-                        color: root.muted; font-size: Theme.t-micro; font-weight: Theme.w-bold;
-                    }
-                    Rectangle {
-                        border-radius: Theme.r-md;
-                        background: root.surface-2;
-                        border-width: 1px;
-                        border-color: root.line;
-                        VerticalBox {
-                            padding: Theme.s4;
-                            spacing: Theme.s3;
-                            HorizontalLayout {
-                                Text {
-                                    text: "Walking rendezvous";
-                                    color: root.text-hi; font-size: Theme.t-body; font-weight: Theme.w-med;
-                                    vertical-alignment: center;
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text {
-                                    text: root.discovery-active ? "searching" : "idle";
-                                    color: root.discovery-active ? root.azure : root.muted;
-                                    font-size: Theme.t-small;
-                                    vertical-alignment: center;
-                                    opacity: root.discovery-active && root.pulse ? 0.55 : 1.0;
-                                    animate opacity { duration: Theme.slow; }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.s4;
-                                alignment: LayoutAlignment.start;
-                                for c in root.channels: HorizontalLayout {
-                                    spacing: Theme.s2;
-                                    Rectangle {
-                                        width: 7px; height: 7px; border-radius: 4px;
-                                        y: (parent.height - self.height) / 2;
-                                        background: c.healthy ? root.accent : root.amber;
-                                    }
-                                    Text { text: c.name; color: root.text-hi; font-size: Theme.t-small; vertical-alignment: center; }
-                                }
-                            }
-                            Rectangle { height: 1px; background: root.line; }
+                    if root.listener-note != "": Surface {
+                        fill: Theme.accent-wash;
+                        VerticalLayout {
+                            padding: Theme.s3;
                             Text {
-                                text: root.discovered-count > 0
-                                    ? root.discovered-count + " bridges known - rendezvous rotates hourly, nothing to seize"
-                                    : "rendezvous rotates hourly, nothing to seize";
-                                color: root.muted; font-size: Theme.t-small; wrap: word-wrap;
+                                text: root.listener-note;
+                                font-size: Theme.t-body; color: Theme.retro ? Theme.text-hi : #f8d593;
+                                wrap: word-wrap;
                             }
                         }
                     }
-                }
-
-                // ---- This session ----
-                if root.running: VerticalLayout {
-                    spacing: Theme.s2;
-                    Text { text: "THIS SESSION"; color: Theme.on-bg-muted; font-size: Theme.t-micro; font-weight: Theme.w-bold; }
+                    VerticalLayout {
+                        spacing: Theme.s2;
+                        HorizontalLayout {
+                            Text { text: root.rate-window == "" ? "Measuring rates…" : root.rate-window;
+                                color: Theme.on-bg; font-size: Theme.t-lead; overflow: elide;
+                                font-weight: Theme.w-med; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            FormAction { label: "Bytes/s"; width: 74px; small: true; selected: !root.show-bits;
+                                clicked => { root.show-bits = false; } }
+                            Rectangle { width: Theme.s1; }
+                            FormAction { label: "Mbps"; width: 66px; small: true; selected: root.show-bits;
+                                clicked => { root.show-bits = true; } }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Trend {
+                                title: "Download"; tint: Theme.accent; samples: root.history-down;
+                                rate: root.show-bits ? root.bits-down : root.throughput-down;
+                                total: root.total-down;
+                            }
+                            Trend {
+                                title: "Upload"; tint: Theme.azure-bright; samples: root.history-up;
+                                rate: root.show-bits ? root.bits-up : root.throughput-up;
+                                total: root.total-up;
+                            }
+                        }
+                        Surface {
+                            HorizontalLayout {
+                                padding: Theme.s4; spacing: Theme.s2;
+                                Metric { label: "Carrier"; value: root.via-carrier != "" ? root.via-carrier : "Pending"; }
+                                Metric { label: "Streams"; value: root.session-streams; }
+                                Metric { label: "Uptime"; value: root.uptime; }
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         spacing: Theme.s2;
-                        Rectangle {
-                            horizontal-stretch: 1; height: 62px; border-radius: Theme.r-md;
-                            background: root.surface; border-width: 1px; border-color: root.line;
-                            VerticalLayout {
-                                padding: Theme.s3; spacing: Theme.s1;
-                                Text { text: "CARRIER"; color: root.muted; font-size: Theme.t-micro; font-weight: Theme.w-bold; }
-                                Text {
-                                    text: root.via-carrier != "" ? root.via-carrier : "-";
-                                    color: root.accent; font-size: Theme.t-stat; font-weight: Theme.w-bold; overflow: elide;
-                                }
+                        FormAction { label: "Change connection"; enabled: !root.checking;
+                            clicked => { root.show-connect = true; root.change-page(0); } }
+                        FormAction { label: root.paranoid ? "Paranoid on" : "Paranoid off"; selected: root.paranoid; enabled: !root.checking;
+                            clicked => { root.confirm-paranoid = !root.confirm-paranoid; } }
+                    }
+                    if root.confirm-paranoid: Surface {
+                        VerticalLayout {
+                            padding: Theme.s4; spacing: Theme.s2;
+                            Text {
+                                text: root.paranoid ? "Restart without the app override? A configuration that requires Paranoid will keep it enabled."
+                                    : "Restart in Paranoid mode? This requires matching Proteus settings on your bridge.";
+                                color: Theme.text-hi; font-size: Theme.t-body; wrap: word-wrap;
                             }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1; height: 62px; border-radius: Theme.r-md;
-                            background: root.surface; border-width: 1px; border-color: root.line;
-                            VerticalLayout {
-                                padding: Theme.s3; spacing: Theme.s1;
-                                Text { text: "STREAMS"; color: root.muted; font-size: Theme.t-micro; font-weight: Theme.w-bold; }
-                                Text { text: root.session-streams; color: root.text-hi; font-size: Theme.t-stat; font-weight: Theme.w-bold; }
-                            }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1; height: 62px; border-radius: Theme.r-md;
-                            background: root.surface; border-width: 1px; border-color: root.line;
-                            VerticalLayout {
-                                padding: Theme.s3; spacing: Theme.s1;
-                                Text { text: "UPTIME"; color: root.muted; font-size: Theme.t-micro; font-weight: Theme.w-bold; }
-                                Text { text: root.uptime; color: root.text-hi; font-size: Theme.t-stat; font-weight: Theme.w-bold; overflow: elide; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                FormAction { label: "Cancel"; small: true; clicked => { root.confirm-paranoid = false; } }
+                                FormAction { label: "Restart"; primary: true; small: true; enabled: !root.checking;
+                                    clicked => { root.confirm-paranoid = false; root.toggle-paranoid(); } }
                             }
                         }
                     }
-                }
-
-                // ---- Bridges (connected) ----
-                if root.running && root.bridges.length > 0: VerticalLayout {
-                    spacing: Theme.s2;
-                    HorizontalLayout {
-                        Text { text: "BRIDGES"; color: Theme.on-bg-muted; font-size: Theme.t-micro; font-weight: Theme.w-bold; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; }
-                        Text { text: root.sessions + " sessions"; color: Theme.on-bg-muted; font-size: Theme.t-micro; vertical-alignment: center; }
-                    }
-                    for b in root.bridges: Rectangle {
-                        height: 42px;
-                        border-radius: Theme.r-md;
-                        background: root.surface;
-                        border-width: 1px;
-                        border-color: root.line;
-                        HorizontalLayout {
-                            padding-left: 0px;
-                            padding-right: Theme.s3;
+                    if root.channels.length > 0: Surface {
+                        VerticalLayout {
+                            padding: Theme.s4;
                             spacing: Theme.s2;
-                            Rectangle {
-                                width: 4px;
-                                background: b.id-color;
-                                border-top-left-radius: 10px;
-                                border-bottom-left-radius: 10px;
-                            }
-                            Rectangle {
-                                width: 9px; height: 9px; border-radius: 5px;
-                                y: (parent.height - self.height) / 2;
-                                background: b.healthy ? root.accent : root.coral;
-                            }
-                            Text {
-                                text: b.addr + (b.port != "" ? ":" + b.port : "");
-                                color: root.text-hi; font-size: Theme.t-body;
-                                overflow: elide; horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {
-                                border-radius: Theme.r-sm;
-                                background: b.transport-color;
-                                y: (parent.height - self.height) / 2;
-                                height: 18px;
-                                HorizontalLayout {
-                                    padding-left: Theme.s2; padding-right: Theme.s2;
-                                    Text { text: b.transport; color: white; font-size: Theme.t-micro; vertical-alignment: center; }
+                            HorizontalLayout {
+                                Text { text: "Discovery"; color: Theme.text-hi; font-size: Theme.t-lead;
+                                    font-weight: Theme.w-med; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                FormAction {
+                                    label: root.discovery-active ? "Searching…" : "Re-discover";
+                                    width: 112px; small: true; enabled: !root.status-hidden && !root.discovery-active && root.channels.length > 0;
+                                    clicked => { root.rediscover(); }
                                 }
                             }
-                            Text { text: b.latency; color: b.latency-color; font-size: Theme.t-small; vertical-alignment: center; }
-                        }
-                    }
-                }
-
-                // ---- Log (collapsible) ----
-                VerticalLayout {
-                    spacing: Theme.s2;
-                    HorizontalLayout {
-                        Rectangle {
-                            width: 60px; height: 22px;
-                            lt-touch := TouchArea { clicked => { root.show-log = !root.show-log; } }
+                            if root.channels.length > 0: HorizontalLayout {
+                                spacing: Theme.s3;
+                                alignment: LayoutAlignment.start;
+                                for c in root.channels: Caption { text: c.name; color: Theme.azure-bright; }
+                            }
                             Text {
-                                text: root.show-log ? "LOG -" : "LOG +";
-                                color: lt-touch.has-hover ? Theme.on-bg : Theme.on-bg-muted; font-size: Theme.t-micro; font-weight: Theme.w-bold;
-                                vertical-alignment: center;
+                                text: root.channels.length == 0 ? "No discovery channels configured."
+                                    : root.discovered-count == 1 ? "1 known bridge" : root.discovered-count + " known bridges";
+                                color: Theme.muted; font-size: Theme.t-body; wrap: word-wrap;
                             }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        if root.show-log: Rectangle {
-                            width: 52px; height: 22px; border-radius: Theme.r-sm;
-                            background: cl-touch.pressed ? root.surface-2 : Theme.surface-lift;
-                            cl-touch := TouchArea { clicked => { root.clear-log(); } }
-                            Text { text: "clear"; color: root.muted; font-size: Theme.t-micro; }
+                    }
+                    // ---- Bridges (connected) ----
+                    if root.running && root.bridges.length > 0: VerticalLayout {
+                        spacing: Theme.s2;
+                        HorizontalLayout {
+                            Text { text: "BRIDGES"; color: Theme.on-bg-muted; font-size: Theme.t-micro; font-weight: Theme.w-bold; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: root.sessions + " sessions"; color: Theme.on-bg-muted; font-size: Theme.t-micro; vertical-alignment: center; }
+                        }
+                        for b in root.bridges: Rectangle {
+                            height: 42px;
+                            border-radius: Theme.r-md;
+                            background: root.surface;
+                            border-width: 1px;
+                            border-color: root.line;
+                            HorizontalLayout {
+                                padding-left: 0px;
+                                padding-right: Theme.s3;
+                                spacing: Theme.s2;
+                                Rectangle {
+                                    width: 4px;
+                                    background: b.id-color;
+                                    border-top-left-radius: 10px;
+                                    border-bottom-left-radius: 10px;
+                                }
+                                Rectangle {
+                                    width: 9px; height: 9px; border-radius: 5px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: b.healthy ? root.accent : root.coral;
+                                }
+                                Text {
+                                    text: b.addr + (b.port != "" ? ":" + b.port : "");
+                                    color: root.text-hi; font-size: Theme.t-body;
+                                    overflow: elide; horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    border-radius: Theme.r-sm;
+                                    background: b.transport-color;
+                                    y: (parent.height - self.height) / 2;
+                                    height: 18px;
+                                    HorizontalLayout {
+                                        padding-left: Theme.s2; padding-right: Theme.s2;
+                                        Text { text: b.transport; color: white; font-size: Theme.t-micro; vertical-alignment: center; }
+                                    }
+                                }
+                                Text { text: b.latency; color: b.latency-color; font-size: Theme.t-small; vertical-alignment: center; }
+                            }
                         }
                     }
-                    if root.show-log: Rectangle {
-                        height: 180px;
-                        border-radius: Theme.r-md;
-                        background: Theme.well;
-                        border-width: 1px;
-                        border-color: root.line;
-                        VerticalBox {
-                            padding: Theme.s3;
-                            TextEdit {
-                                read-only: true;
-                                wrap: no-wrap;
-                                font-size: Theme.t-body;
-                                text: root.log-text;
+
+                }
+                if root.page == 1: VerticalLayout {
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        Text { text: "Saved profiles"; color: Theme.on-bg; font-size: Theme.t-title;
+                            font-weight: Theme.w-bold; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        FormAction {
+                            label: "New profile"; small: true; width: 116px; primary: true;
+                            enabled: !root.checking && !root.starting && !root.stopping;
+                            clicked => {
+                                root.change-page(0);
+                                root.show-connect = true;
+                                root.save-form = true;
+                                root.profile-name = "";
+                                root.invite = ""; root.reality-sni = ""; root.config-path = "";
+                                root.file-mode = true;
+                            }
+                        }
+                    }
+                    if root.profiles.length == 0: Surface {
+                        VerticalLayout {
+                            padding: Theme.s5; spacing: Theme.s2;
+                            Text { text: "No profiles yet"; color: Theme.text-hi;
+                                font-size: Theme.t-lead; font-weight: Theme.w-med; }
+                            Text {
+                                text: "Choose New profile to save a file path or an invite for one-click connections.";
+                                color: Theme.muted; font-size: Theme.t-body; wrap: word-wrap;
+                            }
+                        }
+                    }
+                    for p in root.profiles: Surface {
+                        flat-border: p.active ? Theme.accent : Theme.line;
+                        VerticalLayout {
+                            padding: Theme.s4; spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                VerticalLayout {
+                                    spacing: Theme.s1; horizontal-stretch: 1;
+                                    Text { text: p.name; color: Theme.text-hi; font-size: Theme.t-lead;
+                                        font-weight: Theme.w-bold; overflow: elide; }
+                                    Caption { text: p.subtitle; }
+                                }
+                                if p.active: Caption { text: "In use"; color: Theme.accent; }
+                            }
+                            if root.deleting != p.name: HorizontalLayout {
+                                spacing: Theme.s2;
+                                FormAction {
+                                    label: p.active ? "View" : root.running ? "Switch" : "Connect";
+                                    small: true; primary: true;
+                                    enabled: !root.checking && !root.starting && !root.stopping;
+                                    clicked => {
+                                        if (p.active) { root.show-connect = false; root.change-page(0); }
+                                        else { root.load-profile(p.name, false); }
+                                    }
+                                }
+                                FormAction { label: "Edit"; small: true; enabled: !root.checking && !root.starting && !root.stopping;
+                                    clicked => { root.load-profile(p.name, true); } }
+                                FormAction { label: "Remove"; flat: true; small: true; enabled: !root.checking && !root.stopping;
+                                    clicked => { root.deleting = p.name; } }
+                            }
+                            if root.deleting == p.name: VerticalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "Remove this saved profile? Your files and any running connection will stay in place.";
+                                    color: Theme.text-hi; font-size: Theme.t-body; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    spacing: Theme.s2;
+                                    FormAction { label: "Keep"; small: true; clicked => { root.deleting = ""; } }
+                                    FormAction { label: "Remove profile"; small: true; danger: true; enabled: !root.checking && !root.stopping;
+                                        clicked => { root.deleting = ""; root.delete-profile(p.name); } }
+                                }
                             }
                         }
                     }
                 }
-
-                // ---- Footer ----
-                if root.version != "": Text {
+                if root.version != "" && root.page == 0 && root.running && !root.status-hidden: Caption {
                     text: "mirage-client " + root.version;
-                    color: Theme.on-bg-muted; font-size: Theme.t-micro;
-                    horizontal-alignment: center;
+                    color: Theme.on-bg-muted; horizontal-alignment: center;
+                }
+            }
+        }
+        if root.page == 2: VerticalLayout {
+            padding: Theme.s5;
+            spacing: Theme.s3;
+            HorizontalLayout {
+                spacing: Theme.s2;
+                Text {
+                    text: root.show-support ? "Support snapshot" : "Client activity";
+                    font-size: Theme.t-title; font-weight: Theme.w-bold; color: Theme.on-bg;
+                    vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap;
+                }
+                Action {
+                    label: root.show-support ? "Back to events" : "Support snapshot";
+                    width: 144px; small: true;
+                    clicked => {
+                        root.show-support = !root.show-support;
+                        if (root.show-support) {
+                            root.preview-support();
+                        } else {
+                            root.support-text = "";
+                            root.support-feedback = "";
+                            root.refresh-log();
+                        }
+                    }
+                }
+            }
+            if root.show-support: VerticalLayout {
+                spacing: Theme.s3;
+                vertical-stretch: 1;
+                Text {
+                    text: "Review this local snapshot before copying. Counts and uptime reveal activity. It excludes addresses, profiles and logs.";
+                    color: Theme.on-bg-muted; wrap: word-wrap; font-size: Theme.t-body;
+                }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    Action { label: "Refresh preview"; small: true;
+                        enabled: root.running && !root.status-hidden;
+                        clicked => { root.preview-support(); } }
+                    Action { label: "Copy snapshot"; small: true; primary: true;
+                        enabled: root.running && !root.status-hidden && root.support-text != "";
+                        clicked => { root.copy-support(); } }
+                }
+                Text {
+                    text: root.support-feedback != "" ? root.support-feedback
+                        : root.status-unverified ? "Check port 19443 and reconnect with the matching client."
+                        : root.status-incompatible ? "Use the desktop app and client from the same release."
+                        : !root.running || root.status-hidden ? "A current client status is required."
+                        : root.support-text == "" ? "Refresh to review a current snapshot."
+                        : "Copy uses the text below. The preview expires after one minute.";
+                    color: Theme.on-bg; wrap: word-wrap; font-size: Theme.t-body;
+                }
+                Surface {
+                    vertical-stretch: 1; fill: Theme.well; sunken: true;
+                    if root.support-text == "": Text {
+                        text: "No preview"; color: Theme.muted; font-size: Theme.t-body;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    if root.support-text != "": VerticalLayout {
+                        padding: Theme.s2;
+                        TextEdit {
+                            accessible-label: "Support snapshot JSON";
+                            read-only: true; wrap: word-wrap; font-size: Theme.t-body;
+                            text: root.support-text;
+                        }
+                    }
+                }
+            }
+            if !root.show-support: Text {
+                text: "Latest 500 events, newest first. Long lines are shortened. Review logs for private addresses before sharing.";
+                color: Theme.on-bg-muted; wrap: word-wrap; font-size: Theme.t-body;
+            }
+            if !root.show-support: HorizontalLayout {
+                spacing: Theme.s2;
+                Action { label: root.filter-log ? "Issues only" : "All events"; small: true;
+                    selected: root.filter-log; enabled: !root.log-paused;
+                    clicked => { root.filter-log = !root.filter-log; root.refresh-log(); } }
+                Action { label: root.log-paused ? "Resume" : "Pause"; small: true; selected: root.log-paused;
+                    clicked => { root.log-paused = !root.log-paused; root.refresh-log(); } }
+                Action { label: "Clear"; small: true; clicked => { root.clear-log(); } }
+            }
+            if !root.show-support: Surface {
+                vertical-stretch: 1;
+                fill: Theme.well;
+                sunken: true;
+                if root.log-text == "": Text {
+                    text: root.log-paused ? "Updates paused" : root.filter-log ? "No warnings or errors" : "No client activity yet";
+                    color: Theme.muted; font-size: Theme.t-body;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                if root.log-text != "": VerticalLayout {
+                    padding: Theme.s2;
+                    TextEdit {
+                        read-only: true;
+                        wrap: word-wrap;
+                        font-size: Theme.t-body;
+                        text: root.log-text;
+                    }
                 }
             }
         }
@@ -1143,18 +1322,41 @@ export component AppWindow inherits Window {
 
     // ===== Built-in file browser (modal overlay) =====
     if root.show-browser: Rectangle {
-        background: Theme.scrim;
+        background: Theme.bg;
         TouchArea { clicked => { root.browser-cancel(); } }
-        // Esc closes the picker (grabs focus when the modal opens).
+        // Keyboard and pointer share one selected entry. Reset the list on
+        // folder changes so the first entry is always visible.
         FocusScope {
             init => { self.focus(); }
             key-pressed(event) => {
                 if (event.text == Key.Escape) {
                     root.browser-cancel();
-                    accept
+                    return accept;
+                } else if (root.browser-entries.length == 0) {
+                    return reject;
+                } else if (event.text == Key.Home) {
+                    root.browser-index = 0;
+                } else if (event.text == Key.End) {
+                    root.browser-index = root.browser-entries.length - 1;
+                } else if (event.text == Key.UpArrow) {
+                    root.browser-index = max(0, root.browser-index - 1);
+                } else if (event.text == Key.DownArrow) {
+                    root.browser-index = min(root.browser-entries.length - 1, root.browser-index + 1);
+                } else if (event.text == Key.Return) {
+                    if (event.repeat) { return accept; }
+                    if (root.browser-entries[root.browser-index].is-dir) {
+                        root.browser-enter(root.browser-entries[root.browser-index].name);
+                    } else {
+                        root.browser-pick(root.browser-entries[root.browser-index].name);
+                    }
+                    return accept;
                 } else {
-                    reject
+                    return reject;
                 }
+                // 30 px rows with a 4 px gap and 8 px outer padding.
+                root.browser-offset = max(-root.browser-index * 34px,
+                    min(root.browser-offset, files.visible-height - 46px - root.browser-index * 34px));
+                return accept;
             }
         }
 
@@ -1172,24 +1374,31 @@ export component AppWindow inherits Window {
             VerticalBox {
                 padding: Theme.s4;
                 spacing: Theme.s2;
-                Text { text: "Select a client.json"; font-weight: Theme.w-bold; color: root.text-hi; }
+                Text { text: "Choose a client configuration"; font-weight: Theme.w-bold; color: root.text-hi; }
                 Text {
                     text: root.browser-path;
                     color: root.muted; font-size: Theme.t-small; overflow: elide;
+                }
+                if root.browser-error: Text {
+                    text: "Cannot read this folder. Open its parent or check permissions.";
+                    color: Theme.coral; font-size: Theme.t-body; wrap: word-wrap;
                 }
                 Rectangle {
                     vertical-stretch: 1;
                     background: root.surface-2;
                     border-radius: Theme.r-sm;
-                    ScrollView {
+                    files := ScrollView {
+                        viewport-y <=> root.browser-offset;
                         VerticalLayout {
                             alignment: LayoutAlignment.start;
                             padding: Theme.s2;
                             spacing: Theme.s1;
-                            for e in root.browser-entries: Rectangle {
+                            for e[i] in root.browser-entries: Rectangle {
                                 height: 30px;
                                 border-radius: Theme.r-sm;
-                                background: row-touch.has-hover ? Theme.surface-lift : transparent;
+                                background: i == root.browser-index ? Theme.surface-sel : row-touch.has-hover ? Theme.surface-lift : transparent;
+                                border-color: Theme.azure;
+                                border-width: i == root.browser-index ? 1px : 0px;
                                 row-touch := TouchArea {
                                     clicked => {
                                         if (e.is-dir) {
@@ -1209,8 +1418,9 @@ export component AppWindow inherits Window {
                                         background: e.is-dir ? root.azure : root.muted;
                                     }
                                     Text {
-                                        text: e.is-dir ? e.name + "/" : e.name;
-                                        color: root.text-hi; font-size: Theme.t-body; overflow: elide;
+                                        text: e.name == ".." ? "Parent folder" : e.is-dir ? e.name + "/" : e.name;
+                                        color: i == root.browser-index && Theme.retro ? #fff : root.text-hi;
+                                        font-size: Theme.t-body; overflow: elide;
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                     }
@@ -1220,7 +1430,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 HorizontalLayout {
-                    alignment: end;
+                    Caption { text: "Arrow keys to select, Enter to open"; horizontal-stretch: 1; }
                     Rectangle {
                         width: 92px; height: 34px; border-radius: Theme.r-sm;
                         background: cancel-touch.pressed ? root.surface-2 : Theme.btn-2;

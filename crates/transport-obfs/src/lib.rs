@@ -31,7 +31,7 @@
 //!
 //! # Threat model fit
 //!
-//! - **T1 (signature DPI):** [ok] - wire bytes are uniform random from byte 0.
+//! - **T1 (signature DPI):** `[ok]` - wire bytes are uniform random from byte 0.
 //!   The knock is nonce+tag; everything after it is XORed with a per-connection
 //!   keystream (`obfs_wrap_client` / `obfs_wrap_server`).
 //!
@@ -46,9 +46,9 @@
 //!   (audit #9) - the knock is then keyed on a per-bridge secret carried only
 //!   inside the confidential invite, so a prober who merely scraped the
 //!   announcement pubkey can no longer mint a valid tag. Without a secret it
-//!   falls back to the legacy pubkey-derived key [FAIL], for which Reality-v2's
+//!   falls back to the legacy pubkey-derived key `[FAIL]`, for which Reality-v2's
 //!   session_id-MAC remains the stronger answer.
-//! - **T3 (ML on flow shape):** [FAIL] - no traffic shaping at this
+//! - **T3 (ML on flow shape):** `[FAIL]` - no traffic shaping at this
 //!   layer. Compose with traffic-shaping for partial
 //!   coverage.
 //!
@@ -331,7 +331,7 @@ fn endpoint_to_socket_addr(ep: &Endpoint) -> Result<std::net::SocketAddr, Transp
 /// threat model). To stop that censor turning the pass/fail split
 /// into a positive Mirage classifier, BOTH the pass path and the
 /// fail path now draw the SAME post-read jitter from
-/// [`random_tarpit`] (`[OBFS_AUTH_FAIL_JITTER_MIN,
+/// `random_tarpit` (`[OBFS_AUTH_FAIL_JITTER_MIN,
 /// OBFS_AUTH_FAIL_JITTER_MAX)`, 0 to ~50 ms). The draw is
 /// unconditional and independent of the verify result, so the
 /// two branches are drawn from an identical distribution and the

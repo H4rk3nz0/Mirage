@@ -110,17 +110,17 @@ KEYGEN_FLAGS=""
 # hysteria2 is QUIC over UDP; everything else here is TCP. The capture filter and
 # the readiness probe both have to follow, or the measurement silently records an
 # empty file and reports a confident number over nothing.
-CAP_PROTO=tcp; SS_FLAG=-ltn
+SS_FLAG=-ltn
 CAP_FILTER="tcp and host $BRIDGE_IP and port $CARRIER_PORT"
 # h3/MASQUE is QUIC over UDP like hysteria2, so it needs the UDP filter and the
 # UDP readiness probe. Measuring it with the TCP filter records an empty file
 # and then reports a confident number over nothing.
 if [ "$CARRIER" = h3 ]; then
-  CAP_PROTO=udp; SS_FLAG=-lun
+  SS_FLAG=-lun
   CAP_FILTER="udp and host $BRIDGE_IP"
 fi
 if [ "$CARRIER" = hysteria2 ]; then
-  CAP_PROTO=udp; SS_FLAG=-lun
+  SS_FLAG=-lun
   # NO port in the UDP filter: hysteria2 supports epoch-derived UDP port hopping,
   # so the carrier does not sit on a fixed port. Filtering on one captures almost
   # nothing and the run reports a confident AUC over an empty file.
@@ -128,7 +128,7 @@ if [ "$CARRIER" = hysteria2 ]; then
 fi
 # shellcheck disable=SC2086
 "$ROOT/target/release/mirage-keygen" --bridge-endpoint "$BRIDGE_IP:$CARRIER_PORT" $KEYGEN_FLAGS \
-  --write-bridge-config "$WORK/cfg/bridge.json" \
+  --force --write-bridge-config "$WORK/cfg/bridge.json" \
   --write-client-config "$WORK/cfg/client.json" >/dev/null || { echo "keygen failed"; exit 1; }
 
 python3 - "$WORK/cfg/bridge.json" "$WORK/cfg/client.json" "$CARRIER" "$LIB_UP" <<'PY'

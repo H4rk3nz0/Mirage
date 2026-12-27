@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "QUIC packet obfuscation (Salamander XOR + Gecko fragmentation) for Mirage's QUIC carriers (hysteria2 / h3), defeating QUIC-protocol and packet-size DPI fingerprinting."
+description = "Packet transformations for Mirage QUIC carriers"
 
 [dependencies]
 mirage-common = { workspace = true }

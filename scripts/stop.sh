@@ -54,7 +54,9 @@ if [ "${1:-}" = "--find" ]; then
   esac
   mine=" $(self_tree | tr '\n' ' ') "
   hits=0
-  for p in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$'); do
+  for dir in /proc/[0-9]*; do
+    [ -d "$dir" ] || continue
+    p=${dir##*/}
     case "$mine" in *" $p "*) continue ;; esac
     # 2>/dev/null on the redirect too: a process can exit between the
     # listing and the read, and that race is not a finding.
@@ -71,36 +73,66 @@ if [ "${1:-}" = "--find" ]; then
   exit 0
 fi
 
+# Both report and stop mode need exactly one positive process ID. Reject
+# process-group arguments, jobs, PID 1, this script and its caller.
+read_pidfile() {
+  local file=$1 value
+  if [[ ! -f "$file" || -L "$file" ]] ||
+     ! value=$(tr '\000' '?' < "$file") ||
+     [[ ! "$value" =~ ^[1-9][0-9]{0,9}$ ]] ||
+     (( value <= 1 || value > 2147483647 || value == $$ || value == PPID )); then
+    echo "  refusing invalid or protected pidfile: $file" >&2
+    return 1
+  fi
+  printf '%s\n' "$value"
+}
+
 if [ "${1:-}" = "--list" ]; then
   d="${2:?--list needs a run directory}"
+  [[ -d "$d" ]] || { echo "Not a directory: $d" >&2; exit 2; }
+  rc=0
   shopt -s nullglob
   for f in "$d"/*.pid; do
-    pid=$(cat "$f" 2>/dev/null)
+    pid=$(read_pidfile "$f") || { rc=1; continue; }
     if kill -0 "$pid" 2>/dev/null; then echo "  alive $pid  ($(basename "$f"))"
     else echo "  dead  $pid  ($(basename "$f"))"; fi
   done
   shopt -u nullglob
-  exit 0
+  exit "$rc"
 fi
 
 [ $# -ge 1 ] || { sed -n '2,4p' "$0"; exit 2; }
 
 reap() {
-  local pid="$1" i
-  [ -n "$pid" ] || return 0
-  kill -0 "$pid" 2>/dev/null || return 0
-  kill -TERM "$pid" 2>/dev/null || return 0
-  for i in $(seq 1 30); do
+  local pid="$1"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    # A visible but inaccessible process is not a stale PID.
+    [[ ! -d "/proc/$pid" ]] || return 1
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || return 1
+  for _ in {1..30}; do
     kill -0 "$pid" 2>/dev/null || { echo "  stopped $pid"; return 0; }
     sleep 0.2
   done
-  kill -KILL "$pid" 2>/dev/null
-  for i in $(seq 1 10); do
+  kill -KILL "$pid" 2>/dev/null || return 1
+  for _ in {1..10}; do
     kill -0 "$pid" 2>/dev/null || { echo "  killed  $pid"; return 0; }
     sleep 0.2
   done
   echo "  WOULD NOT DIE: $pid"
   return 1
+}
+
+stop_file() {
+  local file=$1 pid current
+  pid=$(read_pidfile "$file") || return 1
+  reap "$pid" || { echo "  stop failed, keeping $file" >&2; return 1; }
+  # A restarted process may already have replaced the record.
+  [[ -e "$file" || -L "$file" ]] || return 0
+  current=$(read_pidfile "$file") || return 1
+  [[ "$current" == "$pid" ]] || { echo "  pidfile changed, keeping $file" >&2; return 1; }
+  rm -f -- "$file"
 }
 
 rc=0
@@ -116,13 +148,11 @@ for arg in "$@"; do
     fi
     echo "$arg:"
     for f in "${files[@]}"; do
-      reap "$(cat "$f" 2>/dev/null)" || rc=1
-      rm -f "$f"
+      stop_file "$f" || rc=1
     done
   elif [ -f "$arg" ]; then
     echo "$arg:"
-    reap "$(cat "$arg" 2>/dev/null)" || rc=1
-    rm -f "$arg"
+    stop_file "$arg" || rc=1
   else
     echo "$arg: not a pidfile or run directory"
     rc=1

@@ -55,26 +55,26 @@ pub const NOISE_MSG_2_LEN: usize = 32 + 48 + MLKEM_CT_LEN + 16; // 1184
 pub const NOISE_MSG_3_LEN_NO_TOKEN: usize = 64;
 /// Noise-XX message 3 length, conformant form carrying a 136-byte
 /// capability-token payload (spec §11.2). `32 + 16 + 136 + 16 = 200`.
-pub const NOISE_MSG_3_LEN_WITH_TOKEN: usize = 200;
+pub const NOISE_MSG_3_LEN_WITH_TOKEN: usize = NOISE_MSG_3_LEN_NO_TOKEN + TOKEN_PAYLOAD_LEN;
 
 /// Noise-XX message 3 length, forward-secure-token form. Carries a 248-byte
 /// [`FS_TOKEN_PAYLOAD_LEN`] payload: `32 + 16 + 248 + 16 = 312`.
-pub const NOISE_MSG_3_LEN_WITH_FS_TOKEN: usize = 312;
+pub const NOISE_MSG_3_LEN_WITH_FS_TOKEN: usize = NOISE_MSG_3_LEN_NO_TOKEN + FS_TOKEN_PAYLOAD_LEN;
 
 /// Capability-token plaintext length, carried inside the Noise msg 3
 /// payload (spec §11.1).
-pub const TOKEN_PAYLOAD_LEN: usize = 136;
+pub const TOKEN_PAYLOAD_LEN: usize = mirage_discovery::token::TOKEN_LEN;
 
 /// Forward-secure capability-token plaintext length, carried inside the Noise
 /// msg 3 payload. Larger than [`TOKEN_PAYLOAD_LEN`] because the token embeds an
 /// inline epoch-subkey certificate. MUST equal
 /// `mirage_discovery::token_fs::FS_TOKEN_LEN`.
-pub const FS_TOKEN_PAYLOAD_LEN: usize = 248;
+pub const FS_TOKEN_PAYLOAD_LEN: usize = mirage_discovery::token_fs::FS_TOKEN_LEN;
 
 /// ML-KEM-768 encapsulation key length.
-pub const MLKEM_EK_LEN: usize = 1184;
+pub const MLKEM_EK_LEN: usize = mirage_crypto::hybrid_kem::MLKEM_EK_BYTES;
 /// ML-KEM-768 ciphertext length.
-pub const MLKEM_CT_LEN: usize = 1088;
+pub const MLKEM_CT_LEN: usize = mirage_crypto::hybrid_kem::MLKEM_CT_BYTES;
 
 /// Message 1 wire length (fixed). Identical to the pre-I24 layout: the
 /// `mlkem_ek` bytes moved from a separate trailing field into the Noise

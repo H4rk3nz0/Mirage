@@ -1,0 +1,504 @@
+{
+  "schema_version": 1,
+  "checkpoint": 8,
+  "date": "2026-12-27",
+  "platform": "Windows x64 29648",
+  "base_source_sha256": "81c2909f404b644884016084de9c645257998f117cb51e63cbd20267a7198fac",
+  "cargo_lock_sha256": "456750c80176553ced30a778ac2ec2d3644484963acc64ce48d14395e352a609",
+  "preview": {
+    "version": "0.2.0-alpha.3",
+    "archive_sha256": "3d496525d6f5ae2e1821d5a3329a0832a89aa733d7f78fd787ebcdbacbc2a1cb",
+    "executables_sha256": {
+      "mirage-client-gui.exe": "d5bbac88fc30183535e83c7a7f8b6fdfd3cb258cedccfb40a29f39f46e2cf9ee",
+      "mirage-client.exe": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63",
+      "mirage-bridge.exe": "f1dafbb6d7fd163e521946db08cc59601c89a6d41b389939cbb0bf5f60c49d9b",
+      "mirage-keygen.exe": "adeadb418d053adc3b2435ef5b266a5b4d9d900eed97c8999c91b1efc08848db",
+      "mirage-setup.exe": "785264f240e27af254ac5c0c756b1773c090871b993a9c04be1611b71043b448"
+    },
+    "rebuilt": [
+      "mirage-client-gui.exe"
+    ],
+    "unchanged_from_checkpoint": 5,
+    "compiler": "rustc 1.87.0",
+    "msvc": "14.52.36725",
+    "sdk": "10.0.28000.0",
+    "target": "x86_64-pc-windows-msvc",
+    "release": {
+      "lto": false,
+      "codegen_units": 16,
+      "incremental": false,
+      "features": "default",
+      "debug_symbols": false
+    }
+  },
+  "headless_desktop": {
+    "passed": 52,
+    "ignored_by_default": 4,
+    "renders_identical_to_preview_5": 18,
+    "test": "profile_rehearsal::profile_import_and_recovery",
+    "unsupported_field_guard_before": "failed",
+    "unsupported_field_guard_after": "passed",
+    "cases": [
+      "empty_picker",
+      "legacy_file_profile_edit",
+      "keep_existing_keyboard",
+      "replace",
+      "future_field_preserved",
+      "truncated_store_preserved",
+      "draft_preserved",
+      "restore",
+      "remove",
+      "reopen_legacy"
+    ],
+    "native_clipboard": "pending",
+    "interactive_desktop": "pending"
+  },
+  "portable": {
+    "identical_runs_per_pair": 2,
+    "results": [
+      {
+        "schema_version": 1,
+        "scope": "windows-x64-portable-offline",
+        "packages": [
+          {
+            "milestone": 4,
+            "sha256": "bdfb6970837e7cbe4dd01635147e1462744543c5fc0a97bd34fbfe88dd345d00",
+            "version": "0.2.0-alpha.3",
+            "file_count": 11,
+            "gui_sha256": "55f8720ece5dba6c4c0c91336ad75e0777cb392f4b6ca5a1ff43e59fe79c1734",
+            "client_sha256": "60103613d86e8a29cb132b6e9e43d765a7ea92a8c4efb318be607c8bd45853f5"
+          },
+          {
+            "milestone": 5,
+            "sha256": "27215086bfd1d173d8ec617d432193818c7ce1e63f8dca71c85d678294b3592a",
+            "version": "0.2.0-alpha.3",
+            "file_count": 11,
+            "gui_sha256": "44f118fd6739de6a729f1dbfea524684a732f26db1d9ac7058773ea2dc47e041",
+            "client_sha256": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63"
+          }
+        ],
+        "preflight": [
+          {
+            "reader": 5,
+            "writer": 4,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 5,
+            "writer": 5,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 4,
+            "writer": 4,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 4,
+            "writer": 5,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          }
+        ],
+        "mixed_package_rejected": true,
+        "rollback_after_failure": true,
+        "rollback_after_upgrade": true,
+        "synthetic_profile_bytes_preserved": true,
+        "configuration_files_preserved": 4,
+        "recovery": {
+          "schema_version": 1,
+          "checked_files": {
+            "package_files": 22,
+            "profile_store": 1,
+            "generated_configs": 4,
+            "rejected_config": 1
+          },
+          "read_only_fixture": "previous_client_config",
+          "permission_checks": [
+            "mode",
+            "windows_file_attributes",
+            "owner_group_dacl"
+          ],
+          "rejected_input": "client_cli_unsupported_invite_scheme",
+          "checkpoints": [
+            {
+              "phase": "baseline",
+              "active": 4,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "failed_swap_rollback",
+              "active": 4,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "upgraded",
+              "active": 5,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "rolled_back",
+              "active": 4,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            }
+          ]
+        },
+        "not_exercised": [
+          "installer",
+          "interactive_profile_load",
+          "live_session",
+          "unsupported_gui_profile_schema",
+          "system_driver_availability",
+          "driver_install_or_load",
+          "effective_access"
+        ]
+      },
+      {
+        "schema_version": 1,
+        "scope": "windows-x64-portable-offline",
+        "packages": [
+          {
+            "milestone": 5,
+            "sha256": "27215086bfd1d173d8ec617d432193818c7ce1e63f8dca71c85d678294b3592a",
+            "version": "0.2.0-alpha.3",
+            "file_count": 11,
+            "gui_sha256": "44f118fd6739de6a729f1dbfea524684a732f26db1d9ac7058773ea2dc47e041",
+            "client_sha256": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63"
+          },
+          {
+            "milestone": 8,
+            "sha256": "3d496525d6f5ae2e1821d5a3329a0832a89aa733d7f78fd787ebcdbacbc2a1cb",
+            "version": "0.2.0-alpha.3",
+            "file_count": 11,
+            "gui_sha256": "d5bbac88fc30183535e83c7a7f8b6fdfd3cb258cedccfb40a29f39f46e2cf9ee",
+            "client_sha256": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63"
+          }
+        ],
+        "preflight": [
+          {
+            "reader": 8,
+            "writer": 5,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 8,
+            "writer": 8,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 5,
+            "writer": 5,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          },
+          {
+            "reader": 5,
+            "writer": 8,
+            "client_exit": 0,
+            "bridge_exit": 0,
+            "compare_exit": 0,
+            "malformed_client_exit": 2,
+            "malformed_bridge_exit": 2
+          }
+        ],
+        "mixed_package_rejected": true,
+        "rollback_after_failure": true,
+        "rollback_after_upgrade": true,
+        "synthetic_profile_bytes_preserved": true,
+        "configuration_files_preserved": 4,
+        "recovery": {
+          "schema_version": 1,
+          "checked_files": {
+            "package_files": 22,
+            "profile_store": 1,
+            "generated_configs": 4,
+            "rejected_config": 1
+          },
+          "read_only_fixture": "previous_client_config",
+          "permission_checks": [
+            "mode",
+            "windows_file_attributes",
+            "owner_group_dacl"
+          ],
+          "rejected_input": "client_cli_unsupported_invite_scheme",
+          "checkpoints": [
+            {
+              "phase": "baseline",
+              "active": 5,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "failed_swap_rollback",
+              "active": 5,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "upgraded",
+              "active": 8,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            },
+            {
+              "phase": "rolled_back",
+              "active": 5,
+              "unsupported_invite_exit": 2,
+              "local_wintun_dll_absent": true,
+              "file_bytes_and_permissions_preserved": true
+            }
+          ]
+        },
+        "not_exercised": [
+          "installer",
+          "interactive_profile_load",
+          "live_session",
+          "unsupported_gui_profile_schema",
+          "system_driver_availability",
+          "driver_install_or_load",
+          "effective_access"
+        ]
+      }
+    ]
+  },
+  "windows_packaging": {
+    "scope": "local inspection only, no installation or driver loading",
+    "wix": "3.14.1.8722",
+    "nuget_wix_3_14_1_sha256": "15d50463c73dce31fbea5440ac33af47e92d54d4188166d207e9e39577b8fe0f",
+    "wintun_0_14_1_zip_sha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+    "full_validation": "blocked, LGHT0217 and LGHT0216, Windows Installer service unavailable",
+    "inspection_flags": [
+      "-sval",
+      "-sacl",
+      "-spdb"
+    ],
+    "ci_validation_enabled": true,
+    "baseline_wxs_from_checkpoint": 7,
+    "baseline_msi_sha256": "f4e1958a2ffe717103ce2c90ea42eb327a652cb369b909168b403032f2653260",
+    "inspected_msi": {
+      "msi_sha256": "fd4be35916f57754d299c0933d493126c0f5d28b6e4f6a43250755180fb3a203",
+      "payload_sha256": {
+        "mirage-client-gui.exe": "d5bbac88fc30183535e83c7a7f8b6fdfd3cb258cedccfb40a29f39f46e2cf9ee",
+        "mirage-client.exe": "0a8908e395ef4030aaf7bee2da44947bba09bfa71572b6e4919f78e30388cd63",
+        "wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
+      },
+      "version": "0.2.3"
+    },
+    "release_layout_zip_sha256": "b7f97c6d985384687deca13972ad8451ea68869722aac132f80f90883f6f1882",
+    "zip_and_msi_match_originals": true,
+    "controls": {
+      "baseline": {
+        "InstallInitialize": 1500,
+        "ProcessComponents": 1600,
+        "RemoveExistingProducts": 1401
+      },
+      "candidate": {
+        "InstallInitialize": 1500,
+        "ProcessComponents": 1600,
+        "RemoveExistingProducts": 1501
+      },
+      "old_package_rejected": "unexpected MSI upgrade sequence",
+      "wrong_version_rejected": "unexpected MSI ProductVersion",
+      "stable_component_ids": [
+        "ClientExe",
+        "GuiExe",
+        "StartMenuShortcut",
+        "WintunDll"
+      ],
+      "distinct_product_codes": true,
+      "cleanup_table_removed": true,
+      "changed_input_same_length": "mirage-client-gui.exe",
+      "archive_rejected": "packaged bytes differ for mirage-client-gui.exe",
+      "msi_rejected": "MSI payload differs for mirage-client-gui.exe",
+      "package_bytes_unchanged": true
+    },
+    "native_installer_lifecycle": "pending",
+    "hardware_driver": "pending",
+    "distributed_msi": false
+  },
+  "lifecycle": {
+    "test_exe_sha256": "491515c12794b1161f93489b711923d7a69b6a7fb86c49c3dd27d866c0945a8d",
+    "acceptance": "identical ten-second endpoint handles and threads",
+    "cargo": {
+      "outcome": "failed",
+      "summary": "cycles=1000 children=2000 warmup_cycles=1 elapsed_ms=52468 handles_or_fds=151->149 threads=5->5 pending_checks=0 owned_children=0 outstanding_readers=0",
+      "observations": [
+        "control=1 cycles=0",
+        "quiet_seconds=0 handles=147 threads=5",
+        "quiet_seconds=1 handles=147 threads=5",
+        "quiet_seconds=3 handles=147 threads=5",
+        "quiet_seconds=6 handles=147 threads=5",
+        "quiet_seconds=10 handles=147 threads=5",
+        "control=2 cycles=0",
+        "quiet_seconds=0 handles=147 threads=5",
+        "quiet_seconds=1 handles=147 threads=5",
+        "quiet_seconds=3 handles=147 threads=5",
+        "quiet_seconds=6 handles=147 threads=5",
+        "quiet_seconds=10 handles=147 threads=5",
+        "control=3 cycles=0",
+        "quiet_seconds=0 handles=147 threads=5",
+        "quiet_seconds=1 handles=147 threads=5",
+        "quiet_seconds=3 handles=147 threads=5",
+        "quiet_seconds=6 handles=147 threads=5",
+        "quiet_seconds=10 handles=149 threads=5",
+        "control=4 cycles=0",
+        "quiet_seconds=0 handles=149 threads=5",
+        "quiet_seconds=1 handles=149 threads=5",
+        "quiet_seconds=3 handles=149 threads=5",
+        "quiet_seconds=6 handles=149 threads=5",
+        "quiet_seconds=10 handles=149 threads=5",
+        "control=5 cycles=0",
+        "quiet_seconds=0 handles=149 threads=5",
+        "quiet_seconds=1 handles=149 threads=5",
+        "quiet_seconds=3 handles=149 threads=5",
+        "quiet_seconds=6 handles=149 threads=5",
+        "quiet_seconds=10 handles=149 threads=5",
+        "control=6 cycles=0",
+        "quiet_seconds=0 handles=149 threads=5",
+        "quiet_seconds=1 handles=149 threads=5",
+        "quiet_seconds=3 handles=149 threads=5",
+        "quiet_seconds=6 handles=149 threads=5",
+        "quiet_seconds=10 handles=151 threads=5",
+        "baseline cycles=0",
+        "quiet_seconds=0 handles=151 threads=5",
+        "quiet_seconds=1 handles=151 threads=5",
+        "quiet_seconds=3 handles=151 threads=5",
+        "quiet_seconds=6 handles=151 threads=5",
+        "quiet_seconds=10 handles=151 threads=5",
+        "measured_cycles=10",
+        "quiet_seconds=0 handles=151 threads=5",
+        "quiet_seconds=1 handles=151 threads=5",
+        "quiet_seconds=3 handles=151 threads=5",
+        "quiet_seconds=6 handles=151 threads=5",
+        "quiet_seconds=10 handles=151 threads=5",
+        "measured_cycles=100",
+        "quiet_seconds=0 handles=151 threads=5",
+        "quiet_seconds=1 handles=151 threads=5",
+        "quiet_seconds=3 handles=151 threads=5",
+        "quiet_seconds=6 handles=151 threads=5",
+        "quiet_seconds=10 handles=151 threads=5",
+        "measured_cycles=500",
+        "quiet_seconds=0 handles=151 threads=5",
+        "quiet_seconds=1 handles=151 threads=5",
+        "quiet_seconds=3 handles=151 threads=5",
+        "quiet_seconds=6 handles=151 threads=5",
+        "quiet_seconds=10 handles=151 threads=5",
+        "measured_cycles=1000",
+        "quiet_seconds=0 handles=149 threads=5",
+        "quiet_seconds=1 handles=149 threads=5",
+        "quiet_seconds=3 handles=149 threads=5",
+        "quiet_seconds=6 handles=149 threads=5",
+        "quiet_seconds=10 handles=149 threads=5"
+      ]
+    },
+    "standalone": {
+      "outcome": "failed",
+      "summary": "cycles=1000 children=2000 warmup_cycles=1 elapsed_ms=53251 handles_or_fds=145->143 threads=5->5 pending_checks=0 owned_children=0 outstanding_readers=0",
+      "observations": [
+        "control=1 cycles=0",
+        "quiet_seconds=0 handles=141 threads=5",
+        "quiet_seconds=1 handles=141 threads=5",
+        "quiet_seconds=3 handles=141 threads=5",
+        "quiet_seconds=6 handles=141 threads=5",
+        "quiet_seconds=10 handles=141 threads=5",
+        "control=2 cycles=0",
+        "quiet_seconds=0 handles=141 threads=5",
+        "quiet_seconds=1 handles=141 threads=5",
+        "quiet_seconds=3 handles=141 threads=5",
+        "quiet_seconds=6 handles=141 threads=5",
+        "quiet_seconds=10 handles=141 threads=5",
+        "control=3 cycles=0",
+        "quiet_seconds=0 handles=141 threads=5",
+        "quiet_seconds=1 handles=141 threads=5",
+        "quiet_seconds=3 handles=141 threads=5",
+        "quiet_seconds=6 handles=141 threads=5",
+        "quiet_seconds=10 handles=143 threads=5",
+        "control=4 cycles=0",
+        "quiet_seconds=0 handles=143 threads=5",
+        "quiet_seconds=1 handles=143 threads=5",
+        "quiet_seconds=3 handles=143 threads=5",
+        "quiet_seconds=6 handles=143 threads=5",
+        "quiet_seconds=10 handles=143 threads=5",
+        "control=5 cycles=0",
+        "quiet_seconds=0 handles=143 threads=5",
+        "quiet_seconds=1 handles=143 threads=5",
+        "quiet_seconds=3 handles=143 threads=5",
+        "quiet_seconds=6 handles=143 threads=5",
+        "quiet_seconds=10 handles=143 threads=5",
+        "control=6 cycles=0",
+        "quiet_seconds=0 handles=143 threads=5",
+        "quiet_seconds=1 handles=143 threads=5",
+        "quiet_seconds=3 handles=143 threads=5",
+        "quiet_seconds=6 handles=143 threads=5",
+        "quiet_seconds=10 handles=145 threads=5",
+        "baseline cycles=0",
+        "quiet_seconds=0 handles=145 threads=5",
+        "quiet_seconds=1 handles=145 threads=5",
+        "quiet_seconds=3 handles=145 threads=5",
+        "quiet_seconds=6 handles=145 threads=5",
+        "quiet_seconds=10 handles=145 threads=5",
+        "measured_cycles=10",
+        "quiet_seconds=0 handles=145 threads=5",
+        "quiet_seconds=1 handles=145 threads=5",
+        "quiet_seconds=3 handles=145 threads=5",
+        "quiet_seconds=6 handles=145 threads=5",
+        "quiet_seconds=10 handles=145 threads=5",
+        "measured_cycles=100",
+        "quiet_seconds=0 handles=145 threads=5",
+        "quiet_seconds=1 handles=145 threads=5",
+        "quiet_seconds=3 handles=145 threads=5",
+        "quiet_seconds=6 handles=145 threads=5",
+        "quiet_seconds=10 handles=145 threads=5",
+        "measured_cycles=500",
+        "quiet_seconds=0 handles=145 threads=5",
+        "quiet_seconds=1 handles=145 threads=5",
+        "quiet_seconds=3 handles=145 threads=5",
+        "quiet_seconds=6 handles=145 threads=5",
+        "quiet_seconds=10 handles=145 threads=5",
+        "measured_cycles=1000",
+        "quiet_seconds=0 handles=143 threads=5",
+        "quiet_seconds=1 handles=143 threads=5",
+        "quiet_seconds=3 handles=143 threads=5",
+        "quiet_seconds=6 handles=143 threads=5",
+        "quiet_seconds=10 handles=143 threads=5"
+      ]
+    }
+  }
+}

@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-27",
+  "host": "Windows 29648 x64",
+  "name": "lifecycle::idle_supervisor_control",
+  "source_base_sha256": "e9b5996d78bc341ba9e9c74dc762a8c92926a7ed7e8bc408531300fc146651f5",
+  "lifecycle_source_sha256": "bbfb44432ed4b51a5d15e6cbafaf506464464f109e48bab4dca72a33f367097c",
+  "test_executable_sha256": "07126b3242d0a19339e4d8fe692aac5197c9ecefc65346904ce7a4b91161367e",
+  "purpose": "Observe handle and thread changes across four zero-cycle pauses. One warm-up cycle precedes six control windows and the baseline.",
+  "elapsed_seconds": 181.77,
+  "workload_cycles": 0,
+  "warmup_cycles": 1,
+  "pause_ms": [
+    530,
+    4770,
+    21200,
+    26500
+  ],
+  "observations": [
+    "control=1 cycles=0",
+    "quiet_seconds=0 handles=147 threads=4",
+    "quiet_seconds=1 handles=147 threads=4",
+    "quiet_seconds=3 handles=147 threads=4",
+    "quiet_seconds=6 handles=147 threads=4",
+    "quiet_seconds=10 handles=147 threads=4",
+    "control=2 cycles=0",
+    "quiet_seconds=0 handles=147 threads=4",
+    "quiet_seconds=1 handles=147 threads=4",
+    "quiet_seconds=3 handles=147 threads=4",
+    "quiet_seconds=6 handles=147 threads=4",
+    "quiet_seconds=10 handles=147 threads=4",
+    "control=3 cycles=0",
+    "quiet_seconds=0 handles=147 threads=4",
+    "quiet_seconds=1 handles=147 threads=4",
+    "quiet_seconds=3 handles=147 threads=4",
+    "quiet_seconds=6 handles=147 threads=4",
+    "quiet_seconds=10 handles=149 threads=5",
+    "control=4 cycles=0",
+    "quiet_seconds=0 handles=149 threads=5",
+    "quiet_seconds=1 handles=149 threads=5",
+    "quiet_seconds=3 handles=149 threads=5",
+    "quiet_seconds=6 handles=149 threads=5",
+    "quiet_seconds=10 handles=149 threads=5",
+    "control=5 cycles=0",
+    "quiet_seconds=0 handles=149 threads=5",
+    "quiet_seconds=1 handles=149 threads=5",
+    "quiet_seconds=3 handles=149 threads=5",
+    "quiet_seconds=6 handles=149 threads=5",
+    "quiet_seconds=10 handles=149 threads=5",
+    "control=6 cycles=0",
+    "quiet_seconds=0 handles=149 threads=5",
+    "quiet_seconds=1 handles=151 threads=5",
+    "quiet_seconds=3 handles=151 threads=5",
+    "quiet_seconds=6 handles=151 threads=5",
+    "quiet_seconds=10 handles=151 threads=5",
+    "baseline cycles=0",
+    "quiet_seconds=0 handles=151 threads=5",
+    "quiet_seconds=1 handles=151 threads=5",
+    "quiet_seconds=3 handles=151 threads=5",
+    "quiet_seconds=6 handles=151 threads=5",
+    "quiet_seconds=10 handles=151 threads=5",
+    "idle_window=1 pause_ms=530",
+    "quiet_seconds=0 handles=151 threads=5",
+    "quiet_seconds=1 handles=151 threads=5",
+    "quiet_seconds=3 handles=151 threads=5",
+    "quiet_seconds=6 handles=151 threads=5",
+    "quiet_seconds=10 handles=151 threads=5",
+    "idle_window=2 pause_ms=4770",
+    "quiet_seconds=0 handles=151 threads=5",
+    "quiet_seconds=1 handles=151 threads=5",
+    "quiet_seconds=3 handles=151 threads=5",
+    "quiet_seconds=6 handles=151 threads=5",
+    "quiet_seconds=10 handles=151 threads=5",
+    "idle_window=3 pause_ms=21200",
+    "quiet_seconds=0 handles=151 threads=5",
+    "quiet_seconds=1 handles=149 threads=4",
+    "quiet_seconds=3 handles=149 threads=4",
+    "quiet_seconds=6 handles=149 threads=4",
+    "quiet_seconds=10 handles=149 threads=4",
+    "idle_window=4 pause_ms=26500",
+    "quiet_seconds=0 handles=149 threads=5",
+    "quiet_seconds=1 handles=149 threads=5",
+    "quiet_seconds=3 handles=149 threads=5",
+    "quiet_seconds=6 handles=149 threads=5",
+    "quiet_seconds=10 handles=151 threads=5"
+  ],
+  "summary": "cycles=0 children=0 warmup_cycles=1 pause_ms=53000 handles_or_fds=151->151 threads=5->5",
+  "endpoint_result": "passed",
+  "intermediate_drift": true,
+  "prior_strict_failures_resolved": false,
+  "diagnostic": {
+    "method": "A separate observer sampled the test process every ~200 ms and retained changes. The counts include handles held while starting and stopping the regular PowerShell observer. Other build work ran on the host.",
+    "columns": [
+      "seconds_since_start",
+      "handles",
+      "threads"
+    ],
+    "changes": [
+      [
+        0.32,
+        147,
+        4
+      ],
+      [
+        4.49,
+        146,
+        4
+      ],
+      [
+        4.69,
+        147,
+        4
+      ],
+      [
+        30.28,
+        149,
+        5
+      ],
+      [
+        32.2,
+        152,
+        5
+      ],
+      [
+        32.42,
+        149,
+        5
+      ],
+      [
+        43.15,
+        152,
+        5
+      ],
+      [
+        43.82,
+        149,
+        5
+      ],
+      [
+        60.2,
+        151,
+        5
+      ],
+      [
+        80.15,
+        148,
+        5
+      ],
+      [
+        80.79,
+        151,
+        5
+      ],
+      [
+        91.43,
+        148,
+        5
+      ],
+      [
+        96.13,
+        154,
+        5
+      ],
+      [
+        96.54,
+        151,
+        5
+      ],
+      [
+        108.13,
+        148,
+        5
+      ],
+      [
+        129.38,
+        151,
+        5
+      ],
+      [
+        134.15,
+        149,
+        4
+      ],
+      [
+        136.14,
+        148,
+        4
+      ],
+      [
+        136.38,
+        149,
+        4
+      ],
+      [
+        144.99,
+        146,
+        4
+      ],
+      [
+        150.17,
+        146,
+        5
+      ],
+      [
+        171.63,
+        149,
+        5
+      ],
+      [
+        180.22,
+        151,
+        5
+      ]
+    ]
+  }
+}

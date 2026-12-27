@@ -166,7 +166,7 @@ pub async fn active_probe_replay() -> AdversaryResult {
     Ok(DetectionVerdict::Defended)
 }
 
-/// Boxed [`Adversary`] wrapper.
+/// Boxed [`Adversary`](crate::Adversary) wrapper.
 pub struct ActiveProbeReplay;
 
 #[async_trait::async_trait]

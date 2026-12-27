@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Canonical censorship attacks against Mirage's defenses. Every defense MUST be exercised by an adversary in this crate - Mirage's claim is 'continuously verified defenses,' not 'documented defenses.'"
+description = "Regression tests and traffic analysis fixtures for Mirage"
 
 [dependencies]
 mirage-circuit = { workspace = true }

@@ -73,7 +73,7 @@ pub enum CoverProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportBias {
     /// Transport names in preference order. Names match
-    /// [`mirage_transport::ClientTransport::name`] return values.
+    /// `mirage_transport::ClientTransport::name` return values.
     pub preferred: &'static [&'static str],
     /// If true, fall back to ANY other available transport when
     /// all preferred fail. If false, fail-fast.

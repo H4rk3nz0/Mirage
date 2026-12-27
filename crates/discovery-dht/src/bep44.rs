@@ -27,7 +27,7 @@
 //!
 //! This module is I/O-free: it operates on bytes only. The DHT
 //! network layer consumes [`SignedItem`] via the [`DhtClient`]
-//! trait in [`crate::lib`].
+//! trait in the crate root.
 //!
 //! [`DhtClient`]: crate::DhtClient
 

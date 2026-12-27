@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "WebRTC data-channel transport for Mirage. Snowflake-grade carrier: a Mirage session rides a DTLS-SCTP data channel that DPI cannot block without breaking every video call. Real webrtc-rs stack is always compiled; the carrier is enabled in config (prompted by mirage-setup)."
+description = "WebRTC data channels for Mirage using webrtc-rs"
 
 [dependencies]
 mirage-common = { workspace = true }
@@ -19,9 +19,7 @@ bytes = { workspace = true }
 base64 = { workspace = true }
 getrandom = "0.3"
 
-# The real WebRTC stack (ICE + DTLS + SCTP data channels). Always compiled:
-# Mirage ships every transport and enables it in config (prompted by
-# mirage-setup), never behind a cargo feature flag. ~50 transitive crates.
+# All builds include WebRTC. The deployment configuration enables it.
 webrtc = { version = "0.11" }
 # Chrome-shaped ICE credential generation.
 rand = { workspace = true }

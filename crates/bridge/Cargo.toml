@@ -34,7 +34,16 @@ path = "src/bin/mirage-cover-fetch.rs"
 name = "mirage-setup"
 path = "src/bin/mirage-setup.rs"
 
+[[bin]]
+name = "mirage-sign"
+path = "src/bin/mirage-sign.rs"
+required-features = ["experimental-pq"]
+
+[features]
+experimental-pq = ["mirage-crypto/experimental-pq"]
+
 [dependencies]
+tempfile = "3"
 async-trait = { workspace = true }
 mirage-circuit = { workspace = true }
 mirage-common = { workspace = true }
@@ -83,8 +92,11 @@ rustls-pki-types = { workspace = true }
 url = { workspace = true }
 webpki-roots = "0.26"
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
+
 [dev-dependencies]
-tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 mirage-runtime = { workspace = true }
 mirage-session = { workspace = true, features = ["danger-no-token"] }

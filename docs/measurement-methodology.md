@@ -1,34 +1,23 @@
 # Measurement methodology
 
-*Transferable lessons from Mirage's measurement work. Written because the same
-failure shapes recurred across unrelated subsystems, and naming them is cheaper
-than rediscovering them.*
-
-Every entry here is a defect that actually shipped or actually produced a wrong
-number in this repository. None is hypothetical.
+These examples document recurring measurement errors across Mirage
+subsystems. Each defect shipped or produced an incorrect result in this
+repository.
 
 ---
 
 ## 1. A self-consistent test cannot detect that the reasoning is wrong
 
-**The general statement.** If a test's expected value is derived from the same
-reasoning that produced the code, the test can only detect drift *from* that
-reasoning — never that the reasoning was wrong to begin with. It will pass
-forever while the code is wrong in exactly the way both were wrong.
+If the expected value and the implementation share a faulty assumption,
+the test can detect a change in behaviour while missing the original
+defect. For pinned hashes, recorded fixtures, snapshots and expected-value
+constants, check how the reference value was obtained and whether its
+source could share the same error.
 
-This applies to every "golden output" test in every codebase: pinned hashes,
-recorded fixtures, snapshot tests, expected-value constants. The question to ask
-of each is **"where did the expected value come from, and could it be wrong in the
-same direction as the code?"**
-
-Three instances here:
-
-- **Mirage against Mirage.** Traffic-analysis experiments compared a Mirage flow
-  to another Mirage flow. Any defect shared by both arms was structurally
-  invisible — the comparison could not see it, by construction.
-- **The negative test of the negative test.** A parser guard was tested with
-  input that did not exercise the guard's failure mode, so it passed against the
-  defect it was written to catch.
+- **Mirage against Mirage.** Comparing two Mirage flows in traffic-analysis
+  experiments hid any defect shared by both arms.
+- **Parser guard.** The input never exercised the guard's failure mode,
+  so the test passed even with the defect present.
 - **The pinned JA3 string.** `FIREFOX_DESKTOP`'s expected fingerprint was
   transcribed from the same understanding that built the template. Both were a
   strict subset of real Firefox — 12 of 17 extensions, one cipher short, three
@@ -36,27 +25,24 @@ Three instances here:
   could reveal it, and when one was taken the generator was corrected to match
   field for field.
 
-**The fix is not more care.** It is to source the expected value from somewhere
-the implementation cannot reach: a capture, a reference implementation, a
-different tool, a real peer. If that is impossible, say so at the test rather than
-letting a green check imply a validation that did not happen.
+Use an independent source for the expected value, such as a capture, a
+reference implementation, another tool or a real peer. If none is
+available, document the limits of the check alongside the test.
 
 ---
 
 ## 2. Knowing the rule does not prevent the reach
 
-A warning in a document is not a control.
+A video capture with a seek every 8 s produced 8 long gaps in 75 s, one per
+seek. A control caught the defect. The warning in `cover-scheduling.md`
+read *"any capture that drives a player needs the equivalent."*
 
-A video capture that seeked every 8 s produced 8 long gaps in 75 s, one per seek.
-It was caught by a control, documented in `cover-scheduling.md`, and a warning was
-written: *"any capture that drives a player needs the equivalent."*
+Months later the same author repeated the error in the same file. A browse
+capture navigated every ~18 s and produced a worst gap of 12974 ms.
 
-Months later a browse capture navigated every ~18 s and produced a 12974 ms worst
-gap — the same defect, in the same file, by the same author who wrote the warning.
-
-**The fix is an affordance, not a reminder.** `tools/cover-sources/hls/check_driver_artifact.py`
-now refuses a trace whose driver acts periodically, and refuses a trace that spans
-less than half its capture window. The operator no longer has to remember.
+`tools/cover-sources/hls/check_driver_artifact.py` now rejects a trace if
+the driver acts periodically or the trace spans less than half the capture
+window.
 
 ### Prohibit rather than detect
 
@@ -65,37 +51,30 @@ within 20% of the driver's declared interval. **It passed both known-bad
 captures.** The driver acted every 18 s but its idle was 12.97 s — interval minus
 page-load time — so nothing matched.
 
-Recognising the artifact required modelling exactly the thing that had not been
-modelled. And it is not separable in general: segmented video shows regularly
-spaced ~10 s gaps that are the genuine class structure, while a timed browse shows
-regularly spaced gaps that are the instrument. **Spacing alone cannot tell them
-apart** — only the driver knows, so the driver must declare and the harness must
-refuse.
+**Gap spacing alone cannot identify the cause.** Segmented video can
+produce genuine gaps every ~10 s. A timed browse driver can introduce a
+similar pattern. The driver must declare periodic actions so the harness
+can reject the affected traces.
 
 ---
 
 ## 3. The instrument is part of the measurement
 
-`browser_capture.py` wrote a connection's trace only when that connection
-*closed*. Every long-lived connection was therefore silently absent. A 45 s video
-session produced 47 connection files across 22 hosts and **not one was the video
-stream**: short-lived background connections closed and were recorded; the single
-long-lived connection carrying the payload vanished.
+`browser_capture.py` wrote each trace only when its connection closed.
+A 45 s video session produced 47 files across 22 hosts, all from short-lived
+background connections. The connection carrying the video stayed open, so
+the capture omitted the stream. This defect invalidated the entire
+four-class cover table measured with the script.
 
-The output looked like success — a healthy directory full of traces, none of them
-the traffic under study. It invalidated the entire four-class cover table, which
-had been measured through it.
-
-**Corollary: verify the instrument saw what the subject did.** A guard was already
-in place asserting that the *page played video*. It passed. It said nothing about
-whether the *tap recorded it*, and those are two separate claims. A verification
-that checks the subject but not the instrument checks half the system.
+**Verify playback and capture separately.** The existing guard confirmed
+that the page played video. A second check was needed to confirm that the
+tap recorded the stream.
 
 ---
 
 ## 3b. A value computed and not consumed
 
-Four instances, four different mechanisms, one failure:
+In four cases, a computed value never reached the code that needed it.
 
 - `finalise_run()` was defined and never called, so a clock guard never ran once
 - a ninth guard existed in a chain that could not reach it
@@ -103,30 +82,23 @@ Four instances, four different mechanisms, one failure:
 - the capture guard printed corrected burst figures and the table read the
   uncorrected summary line printed above them
 
-In each the **correct value existed and did not reach the decision**. That is worse
-than a missing value, because the output looks computed and is confidently wrong:
-browse entered the cover table at 4967 ms when the guard, two lines lower in its
-own output, said 95.6 ms.
+The cover table reported 4967 ms for browse even though the guard printed
+the corrected value of 95.6 ms two lines below the original figure.
 
-**Why it is endemic here.** The Rust side is clean - `cargo build --workspace`
-reports zero never-used/never-read warnings, because the compiler enforces it. All
-four instances are in the Python and shell harnesses, where nothing does. The
-measurement code has no compiler and is exactly where a wrong number does the most
-damage, since it becomes a finding rather than a crash.
+All four cases occurred in Python and shell harnesses, which lack the Rust
+compiler's checks for unused code and unread values. The Rust build
+(`cargo build --workspace`) reported zero such warnings.
 
-**Checks.** A scan for module-level Python functions defined and never referenced
-across `tools/` and `scripts/` currently comes back clean (15 files). That catches
-the `finalise_run` shape and not the others - a value that is printed but parsed
-wrongly downstream is invisible to any such scan. The durable habit is narrower:
-**when a computation produces a correction, check what consumes it**, not just that
-it ran.
+A scan of 15 files in `tools/` and `scripts/` found no unreferenced
+module-level Python functions. That check can catch the `finalise_run`
+case but misses the other three. In particular, it cannot detect a parser
+reading the wrong line. **Verify that the report uses the corrected value.**
 
 ---
 
 ## 3c. Confirm the precondition held before reading the result
 
-A green result from a test whose condition never existed is not evidence. Four
-instances, four domains, same shape:
+These tests appeared to pass even though a required condition was missing.
 
 | domain | the result | the condition that never held |
 |---|---|---|
@@ -135,32 +107,24 @@ instances, four domains, same shape:
 | cover capture | `VERDICT:OK`, trace files present | the page played; the **tap** never recorded the stream |
 | mutation testing | 212 tests green | the mutation **failed to compile**, and the restore had already run |
 
-The last one is the sharpest because it inverts: the green reading was about to be
-recorded as *"the test cannot detect this defect"*, which would have removed a
-working assertion. A test that appears not to fire is as much a claim about the
-condition as one that appears to pass.
-
-**The rule:** before reading a result, confirm the thing being tested was actually
-present — port free, config applied, capture recording, mutation compiled. In
-every case above the check was one command and the wrong conclusion would have
-survived for sessions.
+Before interpreting a result, confirm that the port was free, the
+configuration took effect, the tap recorded the stream or the mutation
+compiled, as applicable. Each check above took one command.
 
 ### Mutation testing inverts the failure direction, so it needs a standing step
 
-Everywhere else in this project a false green *shipped a bad result*. In mutation
-testing a false green *deletes a working assertion* — the conclusion "the test
-cannot catch X" removes a test that could. That asymmetry makes the fixture check
-a required step rather than good practice:
+In the mutation example, the passing run nearly led to the conclusion
+that *"the test cannot detect this defect"*. Acting on that result would
+have removed a working assertion. Every mutation test needs a fixture
+check.
 
 > **Before trusting a mutation's verdict, confirm the mutated line executed.**
 
-The fixture that exposed this had due order `[0,1,0,1,2,0,2]` — never two
-consecutive records from one carrier — so a mutation coalescing consecutive
-same-carrier records could not run. Not a bad fixture; an *incomplete* one. The fix
-is both halves: a second fixture that can reach the path, and an assertion in the
-test that it does. `has_adjacent_same_carrier()` in `pacer.rs` is that assertion —
-it fails loudly if the fixture ever stops covering the mutated branch, so the
-coverage claim cannot rot into a comment.
+The original fixture's due order `[0,1,0,1,2,0,2]` had no consecutive
+records from one carrier. A mutation coalescing such records could never
+run. A second fixture reaches that branch. The test uses
+`has_adjacent_same_carrier()` in `pacer.rs` to fail if the fixture stops
+covering it.
 
 ---
 
@@ -205,15 +169,14 @@ distinct programs separate.
 
 ## 6. A fixed quantile assumes a unimodal distribution
 
-`GAP_QUANTILE = 0.99` was derived to replace a fixed 0.5 s constant, and was right
-to. It still cannot express segmented video, whose gap distribution is *bimodal* —
-intra-burst near zero, inter-segment near 10 s — with the long gaps only 0.08% of
-the sample. p99 lands inside the fast mode and reports 1.3 ms against a real 10 s
-stall: a 7507x underestimate.
+`GAP_QUANTILE = 0.99` replaced a fixed 0.5 s constant. Every class measured
+at the time had a unimodal gap distribution. Segmented video has two modes,
+with gaps near zero within bursts and near 10 s between segments. The long
+gaps accounted for only 0.08% of the sample. The 99th percentile fell in
+the fast mode and reported 1.3 ms for a 10 s stall, a 7507x underestimate.
 
-It survived because every class measured until then happened to be unimodal. **A
-summary statistic encodes an assumption about distribution shape; when the
-population widens, re-check the shape before re-using the summary.**
+Check the distribution again when applying a summary statistic to a new
+class of traffic.
 
 ---
 
@@ -222,10 +185,10 @@ population widens, re-check the shape before re-using the summary.**
 Write the numeric criteria for each outcome *before* the run, and include what
 result would mean the run itself was invalid.
 
-This is what let a distance-matched capture be called invalid rather than reported
-as a regression: the criterion "more separable classes than the baseline means the
-stand-in is not a valid substitute" was on the record before the number was seen.
-Without it, 13-versus-8 reads as a finding.
+The distance-matched capture had a pre-registered criterion of
+"more separable classes than the baseline means the stand-in is not a
+valid substitute". The 13-versus-8 result therefore invalidated the run.
+Reporting it as a regression would have misrepresented the evidence.
 
 See `scripts/probe-suite/PREREGISTERED.md` for the format in use.
 
@@ -237,9 +200,9 @@ See `scripts/probe-suite/PREREGISTERED.md` for the format in use.
 inconsistency. Set to a *plausible but wrong* value it produced a different
 prober-exploitable inconsistency and **no warning at all**.
 
-The same shape appeared in fingerprint provenance, where `checked_days` measured
-the *age* of a template when what mattered was its *correctness*.
+In the fingerprint provenance check, `checked_days` measured the age of a
+template without verifying its correctness.
 
-**A check that only fires on a missing value implies the present values are fine.**
-If the field has a right answer, default to it; if it has wrong answers that look
-right, check for those too.
+Checking only for missing values can give users false confidence in the
+values they supply. Default to a known correct value when one exists and
+check for plausible errors in supplied values.

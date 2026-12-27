@@ -73,7 +73,7 @@ pub async fn tarpit_timing_oracle(n_probes: usize) -> AdversaryResult {
     Ok(DetectionVerdict::Defended)
 }
 
-/// Boxed [`Adversary`] wrapper.
+/// Boxed [`Adversary`](crate::Adversary) wrapper.
 pub struct TarpitTimingOracle {
     /// Number of garbage probes to send.
     pub n_probes: usize,

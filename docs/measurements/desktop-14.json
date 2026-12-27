@@ -1,0 +1,220 @@
+{
+  "archive_sha256": "381b466e1d12006c13cde0cf366e1125219c468139aea917f5d27fc15050e43c",
+  "console": {
+    "after": [
+      {
+        "aborted": true,
+        "banner": true,
+        "empty_directory": true,
+        "escape_visible": false,
+        "exit_code": 1,
+        "first_prompt": true,
+        "literal_palette": false,
+        "menu": true,
+        "ok": true,
+        "vt_after": true,
+        "vt_at_choice": false,
+        "vt_requested": false
+      },
+      {
+        "aborted": true,
+        "banner": true,
+        "empty_directory": true,
+        "escape_visible": false,
+        "exit_code": 1,
+        "first_prompt": true,
+        "literal_palette": false,
+        "menu": true,
+        "ok": true,
+        "vt_after": true,
+        "vt_at_choice": true,
+        "vt_requested": true
+      }
+    ],
+    "after_sha256": "1745d49b9ce91a3c84ba090359865185105c436e2638f71aac41a693e9a960d3",
+    "before": [
+      {
+        "aborted": true,
+        "banner": true,
+        "empty_directory": true,
+        "escape_visible": true,
+        "exit_code": 1,
+        "first_prompt": true,
+        "literal_palette": true,
+        "menu": true,
+        "ok": false,
+        "vt_after": true,
+        "vt_at_choice": false,
+        "vt_requested": false
+      },
+      {
+        "aborted": true,
+        "banner": true,
+        "empty_directory": true,
+        "escape_visible": false,
+        "exit_code": 1,
+        "first_prompt": true,
+        "literal_palette": false,
+        "menu": true,
+        "ok": true,
+        "vt_after": true,
+        "vt_at_choice": true,
+        "vt_requested": true
+      }
+    ],
+    "before_sha256": "f5e83c0ef372dfbd2ba0bf8f7a5a5c31fe138f3222ba64b8f94bf134b2528cf1",
+    "date": "2026-12-27",
+    "identical_runs": 2,
+    "lock_sha256": "6c8ae968490880332716023c77acd32938b4d0f3e90f1adb0f4e5b455d112d4f",
+    "redirected": {
+      "checks": 5,
+      "empty_directory": true,
+      "escape_visible": false,
+      "same_text": true
+    },
+    "schema_version": 1,
+    "scope": "cmd.exe output only",
+    "source_sha256": "e69577e009d082039bfedf146fd151ee3331710c4f1ee9ab3172da94e1050d6b",
+    "target": "x86_64-pc-windows-msvc",
+    "test_sha256": "85628a659aa65151bac5cd193f68f490238b01cf50e8b2ca0185ffb1893e4cdd",
+    "windows_build": 29648
+  },
+  "date": "2026-12-27",
+  "executables_sha256": {
+    "mirage-bridge.exe": "d9b9bdaa52917ecbab07de539e6880b48f322d60f2595f6226a6ca769b80dbbc",
+    "mirage-client-gui.exe": "b45a45ed631254758de5827eed273abdf411bf63458c80311ae8b86029e95a14",
+    "mirage-client.exe": "d6600e9e58d81e3ea061b2ab021526c8ccb7f2165e9a888f634457cf0beb829d",
+    "mirage-keygen.exe": "77aec8a9cdaf0d351a79cdbdb7c04cde412cdcfdb51a7a1fb46ff2c89d698dd5",
+    "mirage-setup.exe": "1745d49b9ce91a3c84ba090359865185105c436e2638f71aac41a693e9a960d3"
+  },
+  "identical_packages": 2,
+  "identical_upgrade_runs": 2,
+  "preview": 14,
+  "schema_version": 1,
+  "scope": "Windows x64 portable setup update",
+  "upgrade": {
+    "configuration_files_preserved": 4,
+    "mixed_executable": {
+      "candidate_sha256": "1745d49b9ce91a3c84ba090359865185105c436e2638f71aac41a693e9a960d3",
+      "name": "mirage-setup.exe",
+      "previous_sha256": "f5e83c0ef372dfbd2ba0bf8f7a5a5c31fe138f3222ba64b8f94bf134b2528cf1"
+    },
+    "mixed_package_rejected": true,
+    "not_exercised": [
+      "installer",
+      "interactive_profile_load",
+      "live_session",
+      "unsupported_gui_profile_schema",
+      "system_driver_availability",
+      "driver_install_or_load",
+      "effective_access"
+    ],
+    "packages": [
+      {
+        "client_sha256": "d6600e9e58d81e3ea061b2ab021526c8ccb7f2165e9a888f634457cf0beb829d",
+        "file_count": 11,
+        "gui_sha256": "b45a45ed631254758de5827eed273abdf411bf63458c80311ae8b86029e95a14",
+        "milestone": 13,
+        "sha256": "30f20bc943f7c21a49a6b1c631b507b6027817d1353faeb3de8b7da05a579790",
+        "version": "0.2.0-alpha.3"
+      },
+      {
+        "client_sha256": "d6600e9e58d81e3ea061b2ab021526c8ccb7f2165e9a888f634457cf0beb829d",
+        "file_count": 11,
+        "gui_sha256": "b45a45ed631254758de5827eed273abdf411bf63458c80311ae8b86029e95a14",
+        "milestone": 14,
+        "sha256": "381b466e1d12006c13cde0cf366e1125219c468139aea917f5d27fc15050e43c",
+        "version": "0.2.0-alpha.3"
+      }
+    ],
+    "preflight": [
+      {
+        "bridge_exit": 0,
+        "client_exit": 0,
+        "compare_exit": 0,
+        "malformed_bridge_exit": 2,
+        "malformed_client_exit": 2,
+        "reader": 14,
+        "writer": 13
+      },
+      {
+        "bridge_exit": 0,
+        "client_exit": 0,
+        "compare_exit": 0,
+        "malformed_bridge_exit": 2,
+        "malformed_client_exit": 2,
+        "reader": 14,
+        "writer": 14
+      },
+      {
+        "bridge_exit": 0,
+        "client_exit": 0,
+        "compare_exit": 0,
+        "malformed_bridge_exit": 2,
+        "malformed_client_exit": 2,
+        "reader": 13,
+        "writer": 13
+      },
+      {
+        "bridge_exit": 0,
+        "client_exit": 0,
+        "compare_exit": 0,
+        "malformed_bridge_exit": 2,
+        "malformed_client_exit": 2,
+        "reader": 13,
+        "writer": 14
+      }
+    ],
+    "recovery": {
+      "checked_files": {
+        "generated_configs": 4,
+        "package_files": 22,
+        "profile_store": 1,
+        "rejected_config": 1
+      },
+      "checkpoints": [
+        {
+          "active": 13,
+          "file_bytes_and_permissions_preserved": true,
+          "local_wintun_dll_absent": true,
+          "phase": "baseline",
+          "unsupported_invite_exit": 2
+        },
+        {
+          "active": 13,
+          "file_bytes_and_permissions_preserved": true,
+          "local_wintun_dll_absent": true,
+          "phase": "failed_swap_rollback",
+          "unsupported_invite_exit": 2
+        },
+        {
+          "active": 14,
+          "file_bytes_and_permissions_preserved": true,
+          "local_wintun_dll_absent": true,
+          "phase": "upgraded",
+          "unsupported_invite_exit": 2
+        },
+        {
+          "active": 13,
+          "file_bytes_and_permissions_preserved": true,
+          "local_wintun_dll_absent": true,
+          "phase": "rolled_back",
+          "unsupported_invite_exit": 2
+        }
+      ],
+      "permission_checks": [
+        "mode",
+        "windows_file_attributes",
+        "owner_group_dacl"
+      ],
+      "read_only_fixture": "previous_client_config",
+      "rejected_input": "client_cli_unsupported_invite_scheme",
+      "schema_version": 1
+    },
+    "rollback_after_failure": true,
+    "rollback_after_upgrade": true,
+    "schema_version": 1,
+    "scope": "windows-x64-portable-offline",
+    "synthetic_profile_bytes_preserved": true
+  }
+}

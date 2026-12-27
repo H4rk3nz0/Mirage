@@ -176,7 +176,7 @@ struct MultiEntryInner {
     /// Round-robin cursor. Stream `i` picks entries[i %
     /// `healthy.len()`] when healthy is non-empty.
     cursor: usize,
-    /// Monotonic source of stable [`EntryHealth::id`] handles.
+    /// Monotonic source of stable `EntryHealth::id` handles.
     /// Never wraps in practice (a pool would exhaust memory long
     /// before 2^64 registrations).
     next_id: u64,
@@ -217,7 +217,7 @@ impl<H: HopRuntime> MultiEntryPool<H> {
 
     /// Pick the next healthy entry by round-robin. Returns
     /// `None` if no entries are healthy. The returned value is the
-    /// entry's stable [`EntryHealth::id`] handle - pass it back to
+    /// entry's stable `EntryHealth::id` handle - pass it back to
     /// [`mark_failure`](Self::mark_failure). It is deliberately NOT
     /// a Vec index: a concurrent [`reap_retired`](Self::reap_retired)
     /// compacts the Vec and would shift indices out from under a
@@ -303,7 +303,7 @@ impl<H: HopRuntime> MultiEntryPool<H> {
     /// True iff every entry in a non-empty pool is retired -
     /// **cohort wipeout**. The caller MUST react: either dial
     /// fresh entries from discovery (preferred) or call
-    /// [`attempt_recovery`](Self::attempt_recovery) to re-arm
+    /// [`Self::attempt_recovery`](Self::attempt_recovery) to re-arm
     /// existing entries after a cool-down (fallback when
     /// discovery is unreachable). Closes RT-ME-3 - without this
     /// API the pool would deadlock at zero healthy entries
@@ -318,7 +318,7 @@ impl<H: HopRuntime> MultiEntryPool<H> {
     /// `min_age`, AND clear that entry's failure-window history.
     /// Returns the number of entries un-retired.
     ///
-    /// Caller's tick loop SHOULD call this when [`is_wiped_out`]
+    /// Caller's tick loop SHOULD call this when [`Self::is_wiped_out`]
     /// returns true AND no fresh discovery replacements are
     /// available. The cool-down avoids hot-looping retries on
     /// genuinely-broken entries.
@@ -351,7 +351,7 @@ impl<H: HopRuntime> MultiEntryPool<H> {
     /// Emergency reset: clear `retired` on EVERY entry + drop
     /// all failure history. Caller invokes this when the cohort
     /// is wiped out, no fresh discovery exists, AND the wait for
-    /// natural recovery via [`attempt_recovery`] isn't
+    /// natural recovery via [`Self::attempt_recovery`] isn't
     /// acceptable. Use sparingly - it makes the pool retry
     /// entries that previously failed hard.
     pub async fn force_reset_health(&self) {

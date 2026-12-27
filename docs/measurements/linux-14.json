@@ -1,0 +1,72 @@
+{
+  "archive_sha256": "783db84490557b535e044760ee9a1d06381ab479ae61dd2491f0219f39bc790b",
+  "cargo_lock_sha256": "6c8ae968490880332716023c77acd32938b4d0f3e90f1adb0f4e5b455d112d4f",
+  "codegen_units": 16,
+  "date": "2026-12-27",
+  "debug_symbols": false,
+  "default_features": true,
+  "host": "x86_64-pc-windows-msvc",
+  "lto": false,
+  "matching_archives": 2,
+  "platform": "x86_64-unknown-linux-musl",
+  "profile": "release",
+  "programs": {
+    "mirage-bridge": {
+      "executable_entry": true,
+      "format": "ELF64",
+      "interpreter": false,
+      "local_path_markers": false,
+      "machine": "x86_64",
+      "needed_libraries": false,
+      "sha256": "86d7827efb06f21d4c2898c326670045d295f5ac726b690d114996171dc41e82",
+      "size": 19386864
+    },
+    "mirage-client": {
+      "executable_entry": true,
+      "format": "ELF64",
+      "interpreter": false,
+      "local_path_markers": false,
+      "machine": "x86_64",
+      "needed_libraries": false,
+      "sha256": "4b485a4dca96641189354dd7240ea98ed3767bd14a041070f23be2b6b76f119b",
+      "size": 21993168
+    },
+    "mirage-keygen": {
+      "executable_entry": true,
+      "format": "ELF64",
+      "interpreter": false,
+      "local_path_markers": false,
+      "machine": "x86_64",
+      "needed_libraries": false,
+      "sha256": "bf857d95323dc02a0102707ebe8f319132a775828c92f8f49971b737f122ceac",
+      "size": 1096216
+    },
+    "mirage-publish": {
+      "executable_entry": true,
+      "format": "ELF64",
+      "interpreter": false,
+      "local_path_markers": false,
+      "machine": "x86_64",
+      "needed_libraries": false,
+      "sha256": "8c8488c45cdc06502ddabc57be638b311f5fa775dcd17069e5e91de23158c473",
+      "size": 5443416
+    },
+    "mirage-setup": {
+      "executable_entry": true,
+      "format": "ELF64",
+      "interpreter": false,
+      "local_path_markers": false,
+      "machine": "x86_64",
+      "needed_libraries": false,
+      "sha256": "bc0d616d5070c82b3db9ada00604698c5a91813b9863dbf7b5140d566390d04c",
+      "size": 1183168
+    }
+  },
+  "rust_std_archive_sha256": "074f802189975d7c1bf14cf5269c5f0d77b15eee9b319a2e78db7f5397ca4952",
+  "rustc": "1.87.0",
+  "schema_version": 1,
+  "scope": "cross-compiled CLI, no native execution",
+  "source_zip_sha256": "e240f9f169137fe4f36acb072b3c8bb6019390474cd61d27e8f0888da6be001a",
+  "zig": "0.13.0",
+  "zig_zip_sha256": "d859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158"
+}

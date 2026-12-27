@@ -28,10 +28,26 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::pacer::{CoverProcess, Dir, ScheduleStream};
+use crate::pacer::{CoverProcess, Dir, EmitToken, ScheduleStream, REPLAY_CYCLE_GAP};
 
 /// Pacer frame header: `real_len` (u16) + `pad_len` (u16).
 const FRAME_HEADER: usize = 4;
+
+/// Steady-state capacity of a repeating, single-direction replay. The payload
+/// excludes carrier and pacer framing, before mux and session overhead.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplayBudget {
+    /// Scheduled records, including slots that can only carry headers.
+    pub records: usize,
+    /// Actual framed bytes per cycle, accounting for carrier minimum sizes.
+    pub wire_bytes: u64,
+    /// Maximum application input to the pacer in one cycle, with no stalls.
+    pub payload_bytes: u64,
+    /// Time between consecutive visits to a slot, including the replay seam.
+    pub cycle: Duration,
+    /// Longest interval between usable slots, including across the seam.
+    pub max_gap: Duration,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Framing {
@@ -188,7 +204,7 @@ impl Carrier {
     #[must_use]
     pub fn payload_for_wire(self, wire: usize) -> usize {
         let mut payload = wire.saturating_sub(self.overhead(0));
-        while payload > 0 && payload + self.overhead(payload) > wire {
+        while payload > 0 && self.overhead(payload) > wire - payload {
             payload -= 1;
         }
         payload
@@ -200,12 +216,76 @@ impl Carrier {
     fn min_token(self) -> usize {
         FRAME_HEADER + self.overhead(FRAME_HEADER)
     }
+
+    fn frame_len(self, wire: usize) -> io::Result<usize> {
+        let len = self.payload_for_wire(wire.max(self.min_token()));
+        // A fully idle slot must fit the u16 pad length too.
+        if len - FRAME_HEADER > u16::MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "paced: record exceeds frame limit",
+            ));
+        }
+        Ok(len)
+    }
+
+    /// Check a replay before starting the write loop and measure its budget.
+    /// Only this direction needs payload capacity. A missing direction, no
+    /// usable slots, unencodable frames or invalid times return InvalidInput.
+    pub fn replay_budget(self, tokens: &[EmitToken], dir: Dir) -> io::Result<ReplayBudget> {
+        let invalid = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
+        let mut records = 0;
+        let mut wire_bytes = 0;
+        let mut payload_bytes = 0;
+        let mut first = None;
+        let mut last = 0.0;
+        let mut max_gap = 0.0f64;
+        let mut previous = 0.0;
+        for tok in tokens {
+            if !tok.t.is_finite() || tok.t < previous {
+                return Err(invalid("paced: invalid replay timestamp"));
+            }
+            previous = tok.t;
+            if tok.dir != dir {
+                continue;
+            }
+            let len = self.frame_len(tok.bytes)?;
+            records += 1;
+            wire_bytes += (len + self.overhead(len)) as u64;
+            payload_bytes += (len - FRAME_HEADER) as u64;
+            if len > FRAME_HEADER {
+                if first.is_some() {
+                    max_gap = max_gap.max(tok.t - last);
+                } else {
+                    first = Some(tok.t);
+                }
+                last = tok.t;
+            }
+        }
+        let first =
+            first.ok_or_else(|| invalid("paced: no usable slot in this replay direction"))?;
+        let cycle_secs = previous - tokens[0].t + REPLAY_CYCLE_GAP;
+        let cycle = Duration::try_from_secs_f64(cycle_secs)
+            .map_err(|_| invalid("paced: invalid replay span"))?;
+        Instant::now()
+            .checked_add(cycle)
+            .and_then(|end| end.checked_add(MAX_PACING_DRIFT))
+            .ok_or_else(|| invalid("paced: replay exceeds clock range"))?;
+        let max_gap = Duration::from_secs_f64(max_gap.max(cycle_secs - (last - first)));
+        Ok(ReplayBudget {
+            records,
+            wire_bytes,
+            payload_bytes,
+            cycle,
+            max_gap,
+        })
+    }
 }
 /// App->pump queue bound (backpressure). Keeps the residual small at close and
 /// throttles a demand that outruns the cover envelope.
 const WRITE_BOUND: usize = 256 * 1024;
-/// Per-read chunk pulled from the carrier into the frame reader's scratch.
-const READ_CHUNK: usize = 8192;
+/// A full TLS record fits in one read. Larger records still stream in pieces.
+const READ_CHUNK: usize = 16 * 1024;
 
 /// Object-safe alias for a splittable, sendable carrier stream.
 trait InnerIo: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -218,7 +298,7 @@ struct WriteShared {
     closed: bool,
     /// Pump hit a carrier error and exited: fail app writes fast.
     broken: bool,
-    /// Wake the app's blocked `poll_write` when the queue drops below the bound.
+    /// Wake a blocked producer as soon as there is space again.
     app_waker: Option<Waker>,
 }
 
@@ -233,17 +313,46 @@ impl WriteShared {
     }
 }
 
-/// Build one pacer frame of length `frame_len`, carrying `real` (already capped to
-/// fit) and zero padding for the remainder.
-fn build_frame(real: &[u8], frame_len: usize) -> Vec<u8> {
-    debug_assert!(frame_len >= FRAME_HEADER + real.len());
-    let pad = frame_len - FRAME_HEADER - real.len();
-    let mut f = Vec::with_capacity(frame_len);
-    f.extend_from_slice(&(real.len() as u16).to_be_bytes());
-    f.extend_from_slice(real);
-    f.extend_from_slice(&(pad as u16).to_be_bytes());
-    f.resize(frame_len, 0);
-    f
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FrameStatus {
+    Open,
+    Last,
+    Closed,
+}
+
+/// Observe shutdown and take the next FIFO prefix under one lock. A producer
+/// can close while we are waiting for a deadline, or during a carrier write.
+/// Only the former can make this frame the last one at the point of dequeue.
+fn fill_frame(shared: &Mutex<WriteShared>, frame: &mut Vec<u8>, frame_len: usize) -> FrameStatus {
+    let cap = frame_len - FRAME_HEADER;
+    debug_assert!(cap <= u16::MAX as usize);
+    frame.clear();
+    frame.reserve(frame_len);
+    let (take, wake, last) = {
+        let mut s = shared.lock().unwrap();
+        if s.closed && s.buf.is_empty() {
+            return FrameStatus::Closed;
+        }
+        let take = cap.min(s.buf.len());
+        frame.extend_from_slice(&(take as u16).to_be_bytes());
+        let (left, right) = s.buf.as_slices();
+        let n = left.len().min(take);
+        frame.extend_from_slice(&left[..n]);
+        frame.extend_from_slice(&right[..take - n]);
+        drop(s.buf.drain(..take));
+        let wake = if take > 0 { s.app_waker.take() } else { None };
+        (take, wake, s.closed && s.buf.is_empty())
+    };
+    if let Some(w) = wake {
+        w.wake();
+    }
+    frame.extend_from_slice(&((cap - take) as u16).to_be_bytes());
+    frame.resize(frame_len, 0);
+    if last {
+        FrameStatus::Last
+    } else {
+        FrameStatus::Open
+    }
 }
 
 /// How far the pacer may fall behind the schedule before it re-pins the origin
@@ -257,10 +366,8 @@ const MAX_PACING_DRIFT: Duration = Duration::from_millis(1500);
 /// return the origin to use: unchanged when we are within `max_drift` of the
 /// deadline, or re-pinned so the token fires ~`now` when a stall left us further
 /// behind (avoiding a stall-then-flood burst).
-fn rebase_on_stall(base: Instant, tok_t: f64, now: Instant, max_drift: Duration) -> Instant {
-    let offset = Duration::from_secs_f64(tok_t.max(0.0));
-    let deadline = base + offset;
-    if now > deadline + max_drift {
+fn rebase_on_stall(base: Instant, offset: Duration, now: Instant, max_drift: Duration) -> Instant {
+    if drop_if_overdue(base + offset, now, max_drift) {
         now.checked_sub(offset).unwrap_or(now)
     } else {
         base
@@ -275,8 +382,8 @@ fn rebase_on_stall(base: Instant, tok_t: f64, now: Instant, max_drift: Duration)
 /// idle one), and firing overdue tokens back-to-back is a catch-up burst. Both
 /// make the wire a function of app load. Dropping keeps the schedule an exact
 /// function of (origin, trace).
-fn drop_if_overdue(base: Instant, tok_t: f64, now: Instant, max_drift: Duration) -> bool {
-    now > base + Duration::from_secs_f64(tok_t.max(0.0)) + max_drift
+fn drop_if_overdue(deadline: Instant, now: Instant, max_drift: Duration) -> bool {
+    now.saturating_duration_since(deadline) > max_drift
 }
 
 /// Pin the pacing clock origin (pure, so the joint up/down behaviour is testable).
@@ -299,6 +406,7 @@ fn pace_base(now: Instant, first_t: f64, is_replay: bool) -> Instant {
 /// 32 measured best in the offline alignment study. Larger windows buy
 /// little extra throughput and give the aligner more room to restructure the
 /// sequence, which is the thing that costs detectability.
+#[cfg(test)]
 const ALIGN_WINDOW: usize = 32;
 
 /// Fraction of slots the aligner may move off their captured size.
@@ -348,6 +456,7 @@ const ALIGN_WINDOW: usize = 32;
 /// survive. Any future attempt has to keep the per-window size distribution
 /// unchanged, not merely the global multiset - which is a far harder problem,
 /// and possibly not one a permutation can solve at all.
+#[cfg(test)]
 const ALIGN_ALPHA_PERMILLE: u64 = 0;
 
 /// Re-assigns captured record sizes to captured emission times, so the big
@@ -373,6 +482,7 @@ const ALIGN_ALPHA_PERMILLE: u64 = 0;
 /// Purely local: the frame is self-describing (`real_len` then `pad_len`), so a
 /// peer reads whatever arrives and nothing has to be negotiated. Each direction
 /// aligns against its own queue.
+#[cfg(test)]
 struct SizeAligner {
     /// Buffered upcoming tokens, in schedule order. Times are emitted from here
     /// unchanged.
@@ -384,6 +494,7 @@ struct SizeAligner {
     rng: u64,
 }
 
+#[cfg(test)]
 impl SizeAligner {
     fn new(seed: u64) -> Self {
         Self {
@@ -447,6 +558,27 @@ impl SizeAligner {
     }
 }
 
+// Release a blocked producer on any unsuccessful exit, including task panic.
+struct PumpGuard {
+    shared: Arc<Mutex<WriteShared>>,
+    finished: bool,
+}
+
+impl Drop for PumpGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let wake = {
+                let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.broken = true;
+                s.app_waker.take()
+            };
+            if let Some(w) = wake {
+                w.wake();
+            }
+        }
+    }
+}
+
 /// The write pump: owns the carrier write half, emits one record per schedule
 /// token at its scheduled time, filling from the queue or padding to pure cover.
 ///
@@ -457,12 +589,20 @@ impl SizeAligner {
 /// start-phase would otherwise idle the link past the session-handshake deadline).
 async fn write_pump(
     mut wh: WriteHalf<Box<dyn InnerIo>>,
-    shared: Arc<Mutex<WriteShared>>,
+    shared: &Mutex<WriteShared>,
     notify: Arc<Notify>,
     mut stream: ScheduleStream,
     dir: Dir,
     carrier: Carrier,
-) {
+) -> io::Result<()> {
+    if let Some(tokens) = stream.replay_tokens() {
+        let budget = carrier.replay_budget(tokens, dir)?;
+        tracing::debug!(
+            ?dir,
+            ?budget,
+            "proteus: replay capacity before mux and session overhead"
+        );
+    }
     let first = stream.next_for(dir);
     let now0 = Instant::now();
     // REPLAY: pin BOTH directions to the shared capture origin (the seed-derived
@@ -479,9 +619,8 @@ async fn write_pump(
     // handshake: bytes only leave on a token, so a chain whose first token for
     // this direction sits deep into the capture stalls the handshake for exactly
     // that long, with no error anywhere - the session simply does not progress.
-    let first_wait = base
-        .saturating_duration_since(now0)
-        .saturating_add(Duration::from_secs_f64(first.t.max(0.0)));
+    let first_wait =
+        (base + Duration::from_secs_f64(first.t.max(0.0))).saturating_duration_since(now0);
     tracing::debug!(
         ?dir,
         replay = replaying,
@@ -491,36 +630,21 @@ async fn write_pump(
     );
     let mut dropped: u64 = 0;
     let mut pending = Some(first);
-    // Seeded from the pinned origin so a run is reproducible in a test; the peer
-    // never needs the same value, because which slots move is a local choice the
-    // self-describing frame makes invisible.
-    let mut aligner = SizeAligner::new(first.t.to_bits() ^ u64::from(replaying));
+    let mut frame = Vec::new();
+    // One timer for this pump. A notification is sent only when shutdown
+    // finds no queued data. A partial final frame retains its original slot.
+    let timer = tokio::time::sleep_until(now0);
+    tokio::pin!(timer);
     loop {
-        // Clean exit: app closed and the queue is fully drained. Compute the
-        // predicate in a scope that releases the guard before any await.
-        let drained_and_closed = {
-            let s = shared.lock().unwrap();
-            s.closed && s.buf.is_empty()
-        };
-        if drained_and_closed {
-            let _ = wh.shutdown().await;
-            return;
+        // Alignment is disabled. Use the original token directly without
+        // peeking at the application queue or sorting a lookahead window.
+        let tok = pending.take().unwrap_or_else(|| stream.next_for(dir));
+        let offset = Duration::from_secs_f64(tok.t.max(0.0));
+        let now = Instant::now();
+        if !replaying {
+            base = rebase_on_stall(base, offset, now, MAX_PACING_DRIFT);
         }
-
-        let tok = match pending.take() {
-            Some(t) => t,
-            None => {
-                // Does the application have bytes waiting RIGHT NOW? That is the
-                // whole input to alignment: a slot with data wants the biggest
-                // token available, a slot without wants the smallest so the big
-                // ones are still there when data arrives.
-                let has_data = {
-                    let g = shared.lock().unwrap();
-                    !g.buf.is_empty()
-                };
-                aligner.next(&mut stream, dir, has_data)
-            }
-        };
+        let deadline = base + offset;
         if replaying {
             // REPLAY: the emission schedule must be a function of (origin, trace)
             // ALONE. Re-pinning the origin after a stall shifts every later
@@ -533,7 +657,7 @@ async fn write_pump(
             // the next on-schedule token, the origin never moves, and the wire
             // rate is capped by the envelope no matter what the app is doing.
             // The envelope is a budget, and this is what paying it looks like.
-            if drop_if_overdue(base, tok.t, Instant::now(), MAX_PACING_DRIFT) {
+            if drop_if_overdue(deadline, now, MAX_PACING_DRIFT) {
                 dropped += 1;
                 // Every drop is the envelope going quiet because the carrier
                 // stalled. A stall correlates with load, so the drop RATE is the
@@ -546,33 +670,24 @@ async fn write_pump(
                         "proteus: token dropped (carrier stalled past drift allowance)"
                     );
                 }
-                continue;
-            }
-        } else {
-            // GENERATIVE: the origin is arbitrary (no captured flow to stay in
-            // step with), so re-pinning after a stall is the cheaper fix - it
-            // avoids the catch-up flood without a schedule to betray.
-            base = rebase_on_stall(base, tok.t, Instant::now(), MAX_PACING_DRIFT);
-        }
-        let deadline = base + Duration::from_secs_f64(tok.t.max(0.0));
-        if deadline > Instant::now() {
-            // Shutdown may stop an already-drained carrier promptly, but must
-            // never advance a token that still has queued application bytes.
-            // Otherwise the application's close time changes the wire schedule.
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep_until(deadline) => break,
-                    _ = notify.notified() => {
-                        let drained_and_closed = {
-                            let s = shared.lock().unwrap();
-                            s.closed && s.buf.is_empty()
-                        };
-                        if drained_and_closed {
-                            let _ = wh.shutdown().await;
-                            return;
-                        }
+                // A long suspension can leave many cycles in the past. Give
+                // shutdown and the reader a turn even if no writes are due.
+                if dropped % 256 == 0 {
+                    tokio::select! {
+                        biased;
+                        _ = notify.notified() => return wh.shutdown().await,
+                        _ = tokio::task::yield_now() => {}
                     }
                 }
+                continue;
+            }
+        }
+        if deadline > now {
+            timer.as_mut().reset(deadline);
+            tokio::select! {
+                biased;
+                _ = notify.notified() => return wh.shutdown().await,
+                _ = &mut timer => {}
             }
         }
 
@@ -580,23 +695,11 @@ async fn write_pump(
         // on the token's captured wire size. Using one carrier's overhead for all
         // of them puts every record off target by the difference, and a near-MTU
         // token then splits across the path MSS into a full segment and a tail.
-        let frame_len = carrier
-            .payload_for_wire(tok.bytes.max(carrier.min_token()))
-            .max(FRAME_HEADER);
-        let cap = (frame_len - FRAME_HEADER).min(u16::MAX as usize);
-        let real_bytes: Vec<u8> = {
-            let mut s = shared.lock().unwrap();
-            let take = cap.min(s.buf.len());
-            let rb: Vec<u8> = s.buf.drain(..take).collect();
-            if s.buf.len() < WRITE_BOUND {
-                if let Some(w) = s.app_waker.take() {
-                    w.wake();
-                }
-            }
-            rb
-        };
-
-        let frame = build_frame(&real_bytes, frame_len);
+        let frame_len = carrier.frame_len(tok.bytes)?;
+        let status = fill_frame(shared, &mut frame, frame_len);
+        if status == FrameStatus::Closed {
+            return wh.shutdown().await;
+        }
         // Write AND flush, so one token becomes one OBSERVABLE unit rather than
         // one call to `poll_write`. The distinction is the difference between the
         // pacer working and silently doing nothing: a carrier that buffers in
@@ -606,18 +709,10 @@ async fn write_pump(
         // For carriers where a write already is a unit (raw TLS records, SS-2022
         // AEAD chunks) the flush costs nothing. Making it explicit is what lets
         // the same engine drive framing carriers as well as byte-stream ones.
-        let emitted = async {
-            wh.write_all(&frame).await?;
-            wh.flush().await
-        }
-        .await;
-        if emitted.is_err() {
-            let mut s = shared.lock().unwrap();
-            s.broken = true;
-            if let Some(w) = s.app_waker.take() {
-                w.wake();
-            }
-            return;
+        wh.write_all(&frame).await?;
+        wh.flush().await?;
+        if status == FrameStatus::Last {
+            return wh.shutdown().await;
         }
     }
 }
@@ -647,13 +742,14 @@ pub struct PacedChannel {
     read: ReadHalf<Box<dyn InnerIo>>,
     shared: Arc<Mutex<WriteShared>>,
     notify: Arc<Notify>,
-    pump: Option<JoinHandle<()>>,
+    pump: Option<JoinHandle<io::Result<()>>>,
     // Read framing state.
     rstate: ReadState,
     hdr: [u8; 2],
     hdr_got: usize,
     scratch: Vec<u8>,
     scratch_pos: usize,
+    scratch_end: usize,
     read_eof: bool,
 }
 
@@ -692,14 +788,16 @@ impl PacedChannel {
         let (rh, wh) = tokio::io::split(boxed);
         let shared = Arc::new(Mutex::new(WriteShared::new()));
         let notify = Arc::new(Notify::new());
-        let pump = tokio::spawn(write_pump(
-            wh,
-            shared.clone(),
-            notify.clone(),
-            stream,
-            dir,
-            carrier,
-        ));
+        let mut guard = PumpGuard {
+            shared: shared.clone(),
+            finished: false,
+        };
+        let wake = notify.clone();
+        let pump = tokio::spawn(async move {
+            let result = write_pump(wh, &guard.shared, wake, stream, dir, carrier).await;
+            guard.finished = result.is_ok();
+            result
+        });
         Self {
             read: rh,
             shared,
@@ -708,8 +806,9 @@ impl PacedChannel {
             rstate: ReadState::RealLen,
             hdr: [0u8; 2],
             hdr_got: 0,
-            scratch: Vec::new(),
+            scratch: vec![0; READ_CHUNK],
             scratch_pos: 0,
+            scratch_end: 0,
             read_eof: false,
         }
     }
@@ -730,14 +829,41 @@ impl AsyncRead for PacedChannel {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         let mut delivered = false;
         loop {
             // Drive the frame parser over whatever scratch we already hold.
-            while this.scratch_pos < this.scratch.len() {
+            while this.scratch_pos < this.scratch_end {
+                // Most reads contain whole records. Decode both lengths in
+                // place and skip padding without stepping through four parser
+                // states. Leave partial headers, payloads and pads to the
+                // incremental path below, without changing its cursor.
+                if matches!(this.rstate, ReadState::RealLen) && this.hdr_got == 0 {
+                    let bytes = &this.scratch[this.scratch_pos..this.scratch_end];
+                    if bytes.len() >= FRAME_HEADER {
+                        let real = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
+                        let pad_offset = 2 + real;
+                        if real <= buf.remaining() && bytes.len() >= pad_offset + 2 {
+                            let pad = u16::from_be_bytes([bytes[pad_offset], bytes[pad_offset + 1]])
+                                as usize;
+                            let end = pad_offset + 2 + pad;
+                            if bytes.len() >= end {
+                                if real != 0 {
+                                    buf.put_slice(&bytes[2..pad_offset]);
+                                    delivered = true;
+                                }
+                                this.scratch_pos += end;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 match this.rstate {
                     ReadState::RealLen | ReadState::PadLen => {
                         let is_real = matches!(this.rstate, ReadState::RealLen);
-                        let avail = this.scratch.len() - this.scratch_pos;
+                        let avail = this.scratch_end - this.scratch_pos;
                         let n = (2 - this.hdr_got).min(avail);
                         this.hdr[this.hdr_got..this.hdr_got + n]
                             .copy_from_slice(&this.scratch[this.scratch_pos..this.scratch_pos + n]);
@@ -761,7 +887,7 @@ impl AsyncRead for PacedChannel {
                         if buf.remaining() == 0 {
                             return Poll::Ready(Ok(()));
                         }
-                        let avail = this.scratch.len() - this.scratch_pos;
+                        let avail = this.scratch_end - this.scratch_pos;
                         let n = rem.min(avail).min(buf.remaining());
                         buf.put_slice(&this.scratch[this.scratch_pos..this.scratch_pos + n]);
                         this.scratch_pos += n;
@@ -777,7 +903,7 @@ impl AsyncRead for PacedChannel {
                             this.rstate = ReadState::RealLen;
                             continue;
                         }
-                        let avail = this.scratch.len() - this.scratch_pos;
+                        let avail = this.scratch_end - this.scratch_pos;
                         let n = rem.min(avail);
                         this.scratch_pos += n;
                         this.rstate = if rem - n == 0 {
@@ -789,17 +915,26 @@ impl AsyncRead for PacedChannel {
                 }
             }
             // Scratch fully consumed.
-            this.scratch.clear();
+            this.scratch_end = 0;
             this.scratch_pos = 0;
             if delivered {
                 return Poll::Ready(Ok(()));
             }
             if this.read_eof {
+                // A zero-length pad can end exactly at a read boundary.
+                // Keep a truncated frame distinct from a clean EOF on retry.
+                if this.hdr_got != 0
+                    || !matches!(this.rstate, ReadState::RealLen | ReadState::Pad(0))
+                {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "paced: truncated frame",
+                    )));
+                }
                 return Poll::Ready(Ok(()));
             }
             // Pull more from the carrier.
-            let mut tmp = [0u8; READ_CHUNK];
-            let mut rb = ReadBuf::new(&mut tmp);
+            let mut rb = ReadBuf::new(&mut this.scratch);
             match Pin::new(&mut this.read).poll_read(cx, &mut rb) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
@@ -807,9 +942,9 @@ impl AsyncRead for PacedChannel {
                     let filled = rb.filled();
                     if filled.is_empty() {
                         this.read_eof = true;
-                        return Poll::Ready(Ok(()));
+                        continue;
                     }
-                    this.scratch.extend_from_slice(filled);
+                    this.scratch_end = filled.len();
                 }
             }
         }
@@ -851,8 +986,8 @@ impl AsyncWrite for PacedChannel {
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         // The pump emits on the schedule; forcing it now would defeat pacing.
-        // Bytes are durably queued, so "flushed" is satisfied. Surface a pump
-        // failure so callers do not wait on a dead channel.
+        // Bytes are only queued here. Shutdown waits for the underlying
+        // carrier. Fail promptly if the pump has already stopped.
         let s = self.shared.lock().unwrap();
         if s.broken {
             return Poll::Ready(Err(io::Error::new(
@@ -865,26 +1000,26 @@ impl AsyncWrite for PacedChannel {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let newly_closed = {
+        let close_now = {
             let mut s = this.shared.lock().unwrap();
             let was_open = !s.closed;
             s.closed = true;
-            was_open
+            was_open && s.buf.is_empty()
         };
-        if newly_closed {
+        if close_now {
             this.notify.notify_one();
         }
         // Await the pump: it flushes the residual on-schedule, then closes the
         // carrier write half.
         match this.pump.as_mut() {
             Some(h) => match Pin::new(h).poll(cx) {
-                Poll::Ready(_) => {
+                Poll::Ready(result) => {
                     this.pump = None;
-                    Poll::Ready(Ok(()))
+                    Poll::Ready(result.unwrap_or_else(|e| Err(io::Error::other(e))))
                 }
                 Poll::Pending => Poll::Pending,
             },
-            None => Poll::Ready(Ok(())),
+            None => Pin::new(this).poll_flush(cx),
         }
     }
 }
@@ -1212,34 +1347,27 @@ const MIN_UPSTREAM_TOKENS_PER_SEC: f64 = 1.0;
 /// an eighth of its stated threshold, and would have stayed quiet on cover far too
 /// sparse to carry a handshake.
 fn upstream_capacity(csv: &str) -> (f64, f64) {
-    let rows = concat_flows(parse_rows(csv));
-    if rows.is_empty() {
-        return (0.0, 0.0);
-    }
-    let (mut n, mut bytes) = (0.0f64, 0.0f64);
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    for &(t, sz, dir) in &rows {
-        lo = lo.min(t);
-        hi = hi.max(t);
-        if dir < 0 {
-            n += 1.0;
-            #[allow(clippy::cast_precision_loss)]
-            {
-                bytes += sz as f64;
-            }
-        }
-    }
-    let span = (hi - lo).max(f64::MIN_POSITIVE);
-    if span.is_finite() && span > 0.0 && hi > lo {
-        (n / span, bytes / span)
-    } else {
-        (0.0, 0.0)
-    }
+    crate::pacer::MeasuredProfile::from_csv(csv)
+        .as_ref()
+        .map(measured_upstream_capacity)
+        .unwrap_or_default()
 }
 
-/// Inter-flow gap when chained traces are laid end to end. MUST match
-/// `MeasuredProfile::from_csv`'s `GAP`, or the timeline this module reasons about
-/// is not the one the pacer replays.
+fn measured_upstream_capacity(profile: &crate::pacer::MeasuredProfile) -> (f64, f64) {
+    let span = profile.span;
+    if !span.is_finite() || span <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mut n, mut bytes) = (0.0, 0.0);
+    for t in profile.tokens.iter().filter(|t| t.dir == Dir::Up) {
+        n += 1.0;
+        bytes += t.bytes as f64;
+    }
+    (n / span, bytes / span)
+}
+
+/// Historical gap used when merging a pair of directional recordings.
+/// For a single library the replay parser measures its own inter-flow gap.
 const CHAIN_GAP: f64 = 0.02;
 
 /// Parse `[flow,]t,size,dir` rows into `(flow, t, size, dir)`, skipping a header.
@@ -1298,10 +1426,8 @@ fn parse_rows(csv: &str) -> Vec<(u32, f64, i64, i32)> {
 /// Lay a chained multi-flow trace end to end, returning rows on ONE absolute
 /// timeline.
 ///
-/// Mirrors `MeasuredProfile::from_csv` exactly: sort by `(flow, t)`, then start
-/// each new flow [`CHAIN_GAP`] after the previous one ended. Anything in this
-/// module that needs a span or a rate has to reason on this timeline, because it
-/// is the one the pacer actually emits.
+/// Used by the directional merge. Derive rate and gap diagnostics from
+/// the final replay profile so they also work for an unmerged recording.
 fn concat_flows(mut rows: Vec<(u32, f64, i64, i32)>) -> Vec<(f64, i64, i32)> {
     if rows.is_empty() {
         return Vec::new();
@@ -1491,12 +1617,11 @@ pub fn cover_gap_secs(quantile: f64) -> Option<f64> {
 /// Pure gap extractor so the rare, long pauses in a bimodal trace can be
 /// tested without mutating process-global pacing settings.
 fn upstream_gap_secs(csv: &str, quantile: f64) -> Option<f64> {
-    // Concatenated: the raw chain restarts t at every trace boundary, so a seam
-    // would read as a negative gap and the whole chain as one trace's span.
-    let rows = concat_flows(parse_rows(csv));
+    let profile = crate::pacer::MeasuredProfile::from_csv(csv)?;
     let mut gaps: Vec<f64> = Vec::new();
     let mut prev: Option<f64> = None;
-    for &(t, _, _) in rows.iter().filter(|(_, _, d)| *d < 0) {
+    for tok in profile.tokens.iter().filter(|t| t.dir == Dir::Up) {
+        let t = tok.t;
         if let Some(p) = prev {
             let g = t - p;
             if g > 0.0 {
@@ -1948,7 +2073,8 @@ pub fn pace_schedule(seed: u64, cover_host: Option<&str>) -> Option<ScheduleStre
                     None => down_csv,
                 }
             })
-            .inspect(|s| {
+            .and_then(|s| {
+                let profile = crate::pacer::MeasuredProfile::from_csv(&s)?;
                 // Replay is only JOINT if both endpoints select the SAME trace
                 // bytes: the up and down schedules are two halves of one captured
                 // flow. Selection reads the LOCAL library (directory listing, file
@@ -1958,11 +2084,11 @@ pub fn pace_schedule(seed: u64, cover_host: Option<&str>) -> Option<ScheduleStre
                 // which is worse than not pacing at all. Nothing on the wire binds
                 // the two selections today, so surface the digest: identical values
                 // at both ends mean the replay really is joint.
-                let (up_rate, up_bps) = upstream_capacity(s);
+                let (up_rate, up_bps) = measured_upstream_capacity(&profile);
                 tracing::info!(
                     seed,
                     cover_host = cover_host.unwrap_or("-"),
-                    profile_digest = %format_args!("{:016x}", profile_digest(s)),
+                    profile_digest = %format_args!("{:016x}", profile_digest(&s)),
                     up_tokens_per_sec = %format_args!("{up_rate:.2}"),
                     up_bytes_per_sec = %format_args!("{up_bps:.0}"),
                     "proteus: replay profile selected (digests MUST match on both endpoints)"
@@ -1987,8 +2113,8 @@ pub fn pace_schedule(seed: u64, cover_host: Option<&str>) -> Option<ScheduleStre
                          client's own traffic."
                     );
                 }
+                Some(profile)
             })
-            .and_then(|s| crate::pacer::MeasuredProfile::from_csv(&s))
             .map(|prof| ScheduleStream::replay(std::sync::Arc::new(prof), seed)),
         _ => None,
     }
@@ -2018,6 +2144,257 @@ where
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn replay(csv: &str) -> ScheduleStream {
+        ScheduleStream::replay(
+            Arc::new(crate::pacer::MeasuredProfile::from_csv(csv).unwrap()),
+            0,
+        )
+    }
+
+    #[test]
+    fn replay_cursor_and_budget_include_the_seam_and_skip_header_only_slots() {
+        let mut stream = replay("0,125,-1\n0.1,300,1\n0.2,25,-1\n0.3,225,-1\n1,200,1");
+        let b = Carrier::tls()
+            .replay_budget(stream.replay_tokens().unwrap(), Dir::Up)
+            .unwrap();
+        assert_eq!((b.records, b.wire_bytes, b.payload_bytes), (3, 375, 300));
+        assert_eq!(b.cycle, Duration::from_millis(1050));
+        assert_eq!(b.max_gap, Duration::from_millis(750));
+        for i in 0..601 {
+            let pos = stream.replay_position().unwrap();
+            assert_eq!((pos.token, pos.pass), (i % 5, (i / 5) as u64));
+            let token = stream.next_token();
+            let expected = (i / 5) as f64 * 1.05 + [0.0, 0.1, 0.2, 0.3, 1.0][i % 5];
+            assert!((token.t - expected).abs() < 1e-9);
+        }
+        assert!(replay("0,100,1").try_next_for(Dir::Up).is_none());
+    }
+
+    #[test]
+    fn wrapping_fifo_reuses_frame_and_never_leaks_old_payload_into_padding() {
+        let mut s = WriteShared::new();
+        s.buf.reserve(16);
+        let cap = s.buf.capacity();
+        s.buf.extend(std::iter::repeat_n(7, cap));
+        drop(s.buf.drain(..cap - 2));
+        s.buf.extend([3, 4, 5, 6, 9]);
+        assert!(!s.buf.as_slices().1.is_empty());
+        let shared = Mutex::new(s);
+        let mut frame = vec![0xff; 200];
+        let ptr = frame.as_ptr();
+        fill_frame(&shared, &mut frame, 9);
+        assert_eq!(frame, [0, 5, 7, 7, 3, 4, 5, 0, 0]);
+        fill_frame(&shared, &mut frame, 10);
+        assert_eq!(frame, [0, 2, 6, 9, 0, 4, 0, 0, 0, 0]);
+        fill_frame(&shared, &mut frame, 200);
+        assert_eq!(&frame[..4], &[0, 0, 0, 196]);
+        assert!(frame[4..].iter().all(|&b| b == 0));
+        assert_eq!(ptr, frame.as_ptr());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replay_pump_preserves_every_slot_with_or_without_backlog() {
+        let csv = "0,40,1\n0.010,201,1\n0.018,27,1\n0.030,870,1\n0.060,80,1";
+        for active in [true, false] {
+            let (a, mut b) = tokio::io::duplex(4096);
+            let mut ch = PacedChannel::spawn(a, replay(csv), Dir::Down, Carrier::tls());
+            if active {
+                ch.write_all(&vec![0xac; 65536]).await.unwrap();
+            }
+            let start = Instant::now();
+            for pass in 0..12 {
+                for (ms, size) in [(0, 40), (10, 201), (18, 27), (30, 870), (60, 80)] {
+                    let len = size - 21;
+                    let mut frame = vec![0; len];
+                    b.read_exact(&mut frame).await.unwrap();
+                    let elapsed = start.elapsed().as_millis();
+                    let due = pass * 110 + ms;
+                    assert!(
+                        (due..=due + 2).contains(&elapsed),
+                        "expected {due}, got {elapsed}"
+                    );
+                    let real = if active { len - 4 } else { 0 };
+                    assert_eq!(frame, build_frame(&vec![0xac; real], len));
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unusable_replay_fails_without_spinning_or_silently_discarding_writes() {
+        for csv in ["0,50,1", "0,25,-1", "0,70000,-1", "0,125,-1\n1e100,60,-1"] {
+            let (a, _b) = tokio::io::duplex(1024);
+            let mut ch = PacedChannel::spawn(a, replay(csv), Dir::Up, Carrier::tls());
+            ch.write_all(b"queued").await.unwrap();
+            assert_eq!(
+                ch.shutdown().await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert!(ch.flush().await.is_err());
+            assert!(ch.shutdown().await.is_err());
+        }
+        let mut tok = EmitToken {
+            t: f64::NAN,
+            bytes: 10,
+            dir: Dir::Up,
+        };
+        assert!(Carrier::raw().replay_budget(&[tok], Dir::Up).is_err());
+        tok.t = 0.0;
+        tok.bytes = usize::MAX;
+        assert!(Carrier::websocket_client()
+            .replay_budget(&[tok], Dir::Up)
+            .is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parser_rejects_every_truncated_frame_including_missing_pad() {
+        for len in [7, 12] {
+            let frame = build_frame(b"abc", len);
+            for cut in 0..=frame.len() {
+                let (a, mut b) = tokio::io::duplex(32);
+                let mut ch = PacedChannel::spawn(a, replay("0,50,1"), Dir::Down, Carrier::raw());
+                ch.shutdown().await.unwrap();
+                b.write_all(&frame[..cut]).await.unwrap();
+                b.shutdown().await.unwrap();
+                let mut got = Vec::new();
+                let result = ch.read_to_end(&mut got).await;
+                if cut == 0 || cut == len {
+                    assert_eq!(result.unwrap(), if cut == 0 { 0 } else { 3 });
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+                    assert_eq!(
+                        ch.read(&mut [0; 1]).await.unwrap_err().kind(),
+                        io::ErrorKind::UnexpectedEof
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fast_and_incremental_reads_mix_without_losing_frame_boundaries() {
+        let bulk: Vec<_> = (0..251u8).cycle().take(READ_CHUNK + 17).collect();
+        let mut expected = b"start".to_vec();
+        expected.extend_from_slice(&bulk);
+        expected.extend_from_slice(b"end");
+        let mut wire = Vec::new();
+        for (data, len) in [
+            (b"".as_slice(), 4),
+            (b"start", 12),
+            (b"", 29),
+            (bulk.as_slice(), bulk.len() + 9),
+            (b"end", 7),
+            (b"", 15),
+        ] {
+            wire.extend_from_slice(&build_frame(data, len));
+        }
+        for (pipe, read_size) in [(257, 31), (65536, 65536), (17, 1)] {
+            let (a, mut b) = tokio::io::duplex(pipe);
+            let mut ch = PacedChannel::spawn(a, replay("0,50,1"), Dir::Down, Carrier::raw());
+            ch.shutdown().await.unwrap();
+            let send = async {
+                b.write_all(&wire).await.unwrap();
+                b.shutdown().await.unwrap();
+            };
+            let read = async {
+                let mut got = Vec::new();
+                let mut buf = vec![0; read_size];
+                loop {
+                    let n = ch.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                }
+                assert!(got == expected);
+            };
+            tokio::join!(send, read);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_during_gap_finishes_as_soon_as_the_queue_is_drained() {
+        for pending in [false, true] {
+            let (a, mut b) = tokio::io::duplex(128);
+            let mut ch =
+                PacedChannel::spawn(a, replay("0,8,1\n1,8,1\n60,8,1"), Dir::Down, Carrier::raw());
+            let mut first = [0; 8];
+            b.read_exact(&mut first).await.unwrap();
+            if pending {
+                ch.write_all(b"last").await.unwrap();
+            }
+            let start = Instant::now();
+            tokio::time::timeout(Duration::from_secs(2), ch.shutdown())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut rest = Vec::new();
+            b.read_to_end(&mut rest).await.unwrap();
+            if pending {
+                assert!(start.elapsed() >= Duration::from_millis(999));
+                assert_eq!(rest, build_frame(b"last", 8));
+            } else {
+                assert!(start.elapsed() < Duration::from_millis(100));
+                assert!(rest.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pump_failure_wakes_a_full_producer_and_preserves_the_cause() {
+        struct Fails(&'static str);
+        impl AsyncRead for Fails {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        impl AsyncWrite for Fails {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                data: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if self.0 == "write" {
+                    return Poll::Ready(Err(io::Error::other(self.0)));
+                }
+                Poll::Ready(Ok(data.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(if self.0 == "flush" {
+                    Err(io::Error::other(self.0))
+                } else {
+                    Ok(())
+                })
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::Error::other("shutdown")))
+            }
+        }
+        for stage in ["write", "flush", "shutdown"] {
+            let mut ch =
+                PacedChannel::spawn(Fails(stage), replay("0,1200,-1"), Dir::Up, Carrier::tls());
+            ch.write_all(b"send").await.unwrap();
+            assert_eq!(ch.shutdown().await.unwrap_err().to_string(), stage);
+            assert!(ch.flush().await.is_err());
+        }
+        let mut ch =
+            PacedChannel::spawn(Fails("write"), replay("0,1200,-1"), Dir::Up, Carrier::tls());
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            ch.write_all(&vec![0; WRITE_BOUND * 2]),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(ch.shutdown().await.unwrap_err().to_string(), "write");
+    }
 
     #[test]
     fn maximum_gap_detects_rare_periodic_video_pause() {
@@ -2072,9 +2449,9 @@ mod tests {
     }
 
     #[test]
-    fn an_active_tunnel_emits_the_same_wire_as_an_idle_one() {
-        // The activity signal, simulated at the only layer where activity can
-        // reach the wire at all.
+    fn retired_aligner_matches_the_live_unmodified_sequence() {
+        // The historical aligner now exists only in tests. Compare it against
+        // the direct replay path as a compatibility check.
         //
         // `SizeAligner::next` is handed `has_data`, and when `deviate` fires it
         // takes the LARGEST buffered size while the app has bytes queued and the
@@ -2082,14 +2459,6 @@ mod tests {
         // measured at 0.699 separability against a 0.544 control - which is why
         // `ALIGN_ALPHA_PERMILLE` is 0 and the branch is unreachable.
         //
-        // Unreachable today is not the same as unreachable tomorrow. This drives
-        // the real aligner over a real schedule twice - once as a saturated
-        // tunnel, once as a silent one - and asserts the emitted size sequence is
-        // byte-identical. If anyone re-enables alignment, or makes emission
-        // depend on the queue in some new way, this fails instead of shipping an
-        // activity signal.
-        //
-        // Verified to FAIL with ALIGN_ALPHA_PERMILLE set to 1000.
         let csv = (0..400)
             .map(|i| {
                 // Sizes that vary enough for "largest" and "smallest" to differ.
@@ -2112,6 +2481,10 @@ mod tests {
 
         let active = run(true);
         let idle = run(false);
+        let mut direct = ScheduleStream::replay(profile.clone(), 42);
+        for &size in &active {
+            assert_eq!(size, direct.next_for(Dir::Down).bytes);
+        }
         assert_eq!(
             active.len(),
             idle.len(),
@@ -2298,8 +2671,8 @@ mod tests {
     #[test]
     fn rebase_on_stall_repins_only_past_the_drift_threshold() {
         let base = Instant::now();
-        let tok_t = 1.0_f64; // this token is due at base + 1s
-        let deadline = base + Duration::from_secs(1);
+        let tok_t = Duration::from_secs(1);
+        let deadline = base + tok_t;
         let max = Duration::from_millis(1500);
 
         // On schedule, and small drift under the threshold: origin unchanged, so
@@ -2316,7 +2689,7 @@ mod tests {
         let late = deadline + Duration::from_secs(4);
         let rebased = rebase_on_stall(base, tok_t, late, max);
         assert_ne!(rebased, base, "a large stall must re-pin the origin");
-        let new_deadline = rebased + Duration::from_secs_f64(tok_t);
+        let new_deadline = rebased + tok_t;
         let diff = new_deadline.saturating_duration_since(late)
             + late.saturating_duration_since(new_deadline);
         assert!(
@@ -2453,6 +2826,13 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_follow_the_measured_inter_flow_gap() {
+        let csv = "0,0,100,-1\n0,0.25,100,-1\n1,1,100,-1\n1,1.25,100,-1";
+        assert_eq!(upstream_capacity(csv), (3.2, 320.0));
+        assert_eq!(upstream_gap_secs(csv, 1.0), Some(0.75));
+    }
+
+    #[test]
     fn upstream_capacity_separates_usable_cover_from_starving_cover() {
         // Download-shaped: one upstream record per ~4 s, everything else down.
         let mut video = String::from("t,size,dir\n");
@@ -2487,32 +2867,27 @@ mod tests {
         let base = Instant::now();
         let max = Duration::from_millis(1500);
         // On time, and within the drift allowance: emit.
-        assert!(!drop_if_overdue(
-            base,
-            10.0,
-            base + Duration::from_secs_f64(10.0),
-            max
-        ));
-        assert!(!drop_if_overdue(
-            base,
-            10.0,
-            base + Duration::from_secs_f64(11.4),
-            max
-        ));
+        let deadline = base + Duration::from_secs(10);
+        assert!(!drop_if_overdue(deadline, deadline, max));
+        assert!(!drop_if_overdue(deadline, deadline + max, max));
         // Past the allowance (a real carrier stall): drop, do NOT re-pin.
         assert!(drop_if_overdue(
-            base,
-            10.0,
-            base + Duration::from_secs_f64(12.0),
+            deadline,
+            deadline + max + Duration::from_nanos(1),
             max
         ));
         // Dropping leaves the origin untouched, so a LATER token still fires at
         // its original absolute deadline - this is what keeps the envelope's rate
         // independent of the stall (and therefore of app load).
         let later_deadline = base + Duration::from_secs_f64(20.0);
-        assert!(!drop_if_overdue(base, 20.0, later_deadline, max));
+        assert!(!drop_if_overdue(later_deadline, later_deadline, max));
         // Contrast: the generative path re-pins, which MOVES every later deadline.
-        let repinned = rebase_on_stall(base, 10.0, base + Duration::from_secs_f64(12.0), max);
+        let repinned = rebase_on_stall(
+            base,
+            Duration::from_secs(10),
+            base + Duration::from_secs_f64(12.0),
+            max,
+        );
         assert_ne!(repinned, base, "generative mode re-pins the origin");
         assert!(
             repinned + Duration::from_secs_f64(20.0) > later_deadline,
@@ -3290,6 +3665,14 @@ mod tests {
             token + 13,
             "the fixed-21 assumption overshoots SS-2022 by the 34-21 difference"
         );
+    }
+
+    fn build_frame(real: &[u8], len: usize) -> Vec<u8> {
+        let mut s = WriteShared::new();
+        s.buf.extend(real);
+        let mut frame = Vec::new();
+        fill_frame(&Mutex::new(s), &mut frame, len);
+        frame
     }
 
     #[test]

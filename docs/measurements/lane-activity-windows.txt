@@ -1,0 +1,8 @@
+running 1 test
+test measure_lane_activity ... mux_lane_activity lanes=1 blocked=1 polls=22 pending_returns=21 pending_peak=1 wake_calls=21 completed=1 cancelled=0 pending_final=0 healthy_bytes=196626 recovered_bytes=196625
+mux_lane_activity lanes=8 blocked=1 polls=176 pending_returns=168 pending_peak=8 wake_calls=168 completed=8 cancelled=0 pending_final=0 healthy_bytes=1573036 recovered_bytes=196625
+mux_lane_activity lanes=32 blocked=1 polls=704 pending_returns=672 pending_peak=32 wake_calls=672 completed=32 cancelled=0 pending_final=0 healthy_bytes=6292528 recovered_bytes=196625
+mux_lane_activity lanes=128 blocked=1 polls=2818 pending_returns=2690 pending_peak=128 wake_calls=2690 completed=128 cancelled=0 pending_final=0 healthy_bytes=25176256 recovered_bytes=196625
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.09s

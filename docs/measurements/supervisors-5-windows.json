@@ -1,0 +1,559 @@
+{
+  "schema_version": 5,
+  "test_sha256": "18779dfb150df2a12db470e65799a15cf84766e297d7d716633e8c106c2cb1d0",
+  "windows_build": 29648,
+  "warmup_cycles_each": 1,
+  "samples": [
+    {
+      "scheduled_s": 0,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 9
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 13
+      }
+    },
+    {
+      "scheduled_s": 1,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 1020
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 1021
+      }
+    },
+    {
+      "scheduled_s": 3,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 3036
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 3073
+      }
+    },
+    {
+      "scheduled_s": 6,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 6009
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 6010
+      }
+    },
+    {
+      "scheduled_s": 10,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 10023
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 10024
+      }
+    },
+    {
+      "scheduled_s": 20,
+      "phase": "settling",
+      "idle": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 20011
+      },
+      "restart": {
+        "handles": 145,
+        "threads": 6,
+        "elapsed_ms": 20013
+      }
+    },
+    {
+      "scheduled_s": 30,
+      "phase": "settling",
+      "idle": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 30021
+      },
+      "restart": {
+        "handles": 146,
+        "threads": 6,
+        "elapsed_ms": 30023
+      }
+    },
+    {
+      "scheduled_s": 45,
+      "phase": "settling",
+      "idle": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 45012
+      },
+      "restart": {
+        "handles": 146,
+        "threads": 6,
+        "elapsed_ms": 45015
+      }
+    },
+    {
+      "scheduled_s": 60,
+      "phase": "settling",
+      "idle": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 60013
+      },
+      "restart": {
+        "handles": 146,
+        "threads": 6,
+        "elapsed_ms": 60015
+      }
+    },
+    {
+      "scheduled_s": 70,
+      "phase": "baseline",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 70009,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 70017
+      },
+      "restart": {
+        "handles": 146,
+        "threads": 6,
+        "elapsed_ms": 70021,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 20,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 4,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 70022
+      }
+    },
+    {
+      "scheduled_s": 75,
+      "phase": "baseline",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 75018,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 75019
+      },
+      "restart": {
+        "handles": 146,
+        "threads": 6,
+        "elapsed_ms": 75022,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 20,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 4,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 75023
+      }
+    },
+    {
+      "scheduled_s": 80,
+      "phase": "baseline",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 80023,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 80024
+      },
+      "restart": {
+        "handles": 146,
+        "threads": 6,
+        "elapsed_ms": 80026,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 4,
+          "mutex": 1,
+          "event": 20,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 4,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 80026
+      }
+    },
+    {
+      "scheduled_s": 90,
+      "phase": "work",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 90009
+      },
+      "restart": {
+        "handles": 162,
+        "threads": 9,
+        "elapsed_ms": 90011
+      }
+    },
+    {
+      "scheduled_s": 105,
+      "phase": "work",
+      "idle": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 105012
+      },
+      "restart": {
+        "handles": 162,
+        "threads": 9,
+        "elapsed_ms": 105015
+      }
+    },
+    {
+      "scheduled_s": 120,
+      "phase": "work",
+      "idle": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 120005
+      },
+      "restart": {
+        "handles": 164,
+        "threads": 9,
+        "elapsed_ms": 120007
+      }
+    },
+    {
+      "scheduled_s": 135,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 135016
+      },
+      "restart": {
+        "handles": 162,
+        "threads": 9,
+        "elapsed_ms": 135019
+      }
+    },
+    {
+      "scheduled_s": 150,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 150015
+      },
+      "restart": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 150017
+      }
+    },
+    {
+      "scheduled_s": 165,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 165014
+      },
+      "restart": {
+        "handles": 147,
+        "threads": 6,
+        "elapsed_ms": 165018
+      }
+    },
+    {
+      "scheduled_s": 180,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 3,
+        "elapsed_ms": 180015
+      },
+      "restart": {
+        "handles": 149,
+        "threads": 6,
+        "elapsed_ms": 180018
+      }
+    },
+    {
+      "scheduled_s": 195,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 195014
+      },
+      "restart": {
+        "handles": 149,
+        "threads": 6,
+        "elapsed_ms": 195016
+      }
+    },
+    {
+      "scheduled_s": 210,
+      "phase": "work",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 210014
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 210016
+      }
+    },
+    {
+      "scheduled_s": 240,
+      "phase": "final",
+      "idle": {
+        "handles": 144,
+        "threads": 3,
+        "elapsed_ms": 240025,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 240025
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 5,
+        "elapsed_ms": 240027,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 240027
+      }
+    },
+    {
+      "scheduled_s": 245,
+      "phase": "final",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 245018,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 245019
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 245021,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 245022
+      }
+    },
+    {
+      "scheduled_s": 250,
+      "phase": "final",
+      "idle": {
+        "handles": 144,
+        "threads": 4,
+        "elapsed_ms": 250022,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 3,
+          "mutex": 1,
+          "event": 19,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 3,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 250022
+      },
+      "restart": {
+        "handles": 148,
+        "threads": 6,
+        "elapsed_ms": 250025,
+        "by_type": {
+          "other": 109,
+          "process": 0,
+          "thread": 5,
+          "mutex": 1,
+          "event": 21,
+          "section": 0,
+          "semaphore": 12
+        },
+        "thread_handles": {
+          "live": 5,
+          "exited": 0,
+          "other_process": 0,
+          "unknown": 0
+        },
+        "captured_ms": 250026
+      }
+    }
+  ],
+  "outcomes": {
+    "idle": {
+      "sent_ms": 80026,
+      "cycles": 0,
+      "duration_ms": 0,
+      "reader_joins": 0,
+      "validation_joins": 0,
+      "client_reaps": 0,
+      "validation_reaps": 0,
+      "exit_code": 0
+    },
+    "restart": {
+      "sent_ms": 80033,
+      "cycles": 1000,
+      "duration_ms": 62327,
+      "reader_joins": 3000,
+      "validation_joins": 1000,
+      "client_reaps": 1000,
+      "validation_reaps": 1000,
+      "exit_code": 0
+    }
+  },
+  "stage": "completed"
+}

@@ -201,7 +201,7 @@ async fn circuit_relay_exit_response_round_trip() {
     let (mlkem_ss, circuit_binding) = initiator
         .circuit_hop_binding()
         .expect("circuit_hop_binding");
-    let hop_keys = derive_hop_keys_from_handshake(&mlkem_ss, &circuit_binding);
+    let hop_keys = derive_hop_keys_from_handshake(mlkem_ss, &circuit_binding);
 
     // -- 6. CMD_RELAY BEGIN ----------------------------------------
     let stream_id: u16 = 7;

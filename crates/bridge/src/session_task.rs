@@ -341,7 +341,7 @@ where
     }
 
     /// Attach the next-hop-inbound receiver so cells the next hop sends back
-    /// (post-extend) are relayed to the client. Call after [`new`] when this
+    /// (post-extend) are relayed to the client. Call after [`Self::new`] when this
     /// session is relay-capable (its executor was built with
     /// [`crate::circuit_executor::BridgeCircuitExecutor::with_relay`]).
     pub fn with_next_hop_events(mut self, rx: Receiver<Cell>) -> Self {
@@ -350,7 +350,7 @@ where
     }
 
     /// Attach the exit-hop event receiver so upstream TCP responses are
-    /// routed back to the circuit client. Call immediately after [`new`]
+    /// routed back to the circuit client. Call immediately after [`Self::new`]
     /// when this session acts as an exit hop (1-hop circuit mode).
     pub fn with_exit_events(mut self, rx: Receiver<StreamEvent>) -> Self {
         self.exit_events = Some(rx);
@@ -362,7 +362,7 @@ where
     /// capability-token verification (via `CMD_EXTEND_FINISH`) before they may
     /// exit-dispatch or extend further. The executor MUST have been built with
     /// `BridgeCircuitExecutor::with_token_verification` so the msg-3 responder
-    /// is retained + verified. Call immediately after [`new`].
+    /// is retained + verified. Call immediately after [`Self::new`].
     pub fn with_relay_mode(mut self) -> Self {
         self.state.set_relay_mode(true);
         self

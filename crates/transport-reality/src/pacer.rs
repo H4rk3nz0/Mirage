@@ -245,14 +245,14 @@ pub struct MeasuredProfile {
     /// The captured tokens, time-sorted and monotonic (multiple captured flows are
     /// concatenated into one continuous stream).
     pub tokens: Vec<EmitToken>,
-    /// Total time span of the profile (seconds); one replay cycle lasts this long.
+    /// Recorded span in seconds, excluding the inter-cycle gap.
     pub span: f64,
     /// Token index at which each chained trace begins, in replay order.
     ///
     /// Concatenation used to flatten the chain into one anonymous token stream, so
     /// "which trace is being worn right now" was unrecoverable after parsing. That
     /// makes a capture attributable to a trace FILE but not to a POSITION, and the
-    /// two are different claims: with [`crate::paced::CHAIN_LEN`] longer than a
+    /// two are different claims: with `crate::paced::CHAIN_LEN` longer than a
     /// small library the chain wraps inside a single session, so a bare token
     /// offset is ambiguous between passes. Keeping the boundaries makes both the
     /// current trace and the wrap points observable.
@@ -1131,6 +1131,23 @@ impl MeasuredProfile {
     }
 }
 
+/// Gap inserted when the replay wraps back to the start of the trace.
+///
+/// **UNJUSTIFIED — hand-picked, and the same defect class as the 20 ms
+/// inter-flow gap removed from `from_csv` this release.** It is a timing
+/// value inserted into the replay timeline that does not come from any
+/// capture, and it lands at a session-boundary-like moment (the wrap),
+/// which is where every real leak in this project has been found. A
+/// periodic 50 ms seam every `span` seconds is exactly the kind of
+/// deterministic structure a single-flow detector reads.
+///
+/// Flagged rather than changed: altering replay timing is a behavioural
+/// change that needs its own measurement, and the fix is the same one
+/// applied to `from_csv` — take the value from the capture (the observed
+/// gap between the end of one flow and the start of the next) instead of
+/// choosing it. Tracked for 2.1.
+pub(crate) const REPLAY_CYCLE_GAP: f64 = 0.05;
+
 /// Replay cursor over a [`MeasuredProfile`], looping it forever with a monotonic
 /// clock so a session of any length stays shaped as one continuous real flow.
 #[derive(Clone, Debug)]
@@ -1173,7 +1190,7 @@ impl ScheduleStream {
         self.replay.is_some()
     }
 
-    /// Where this replay currently is, or `None` for a generative stream.
+    /// The next unconsumed token, or `None` for a generative stream.
     ///
     /// The authoritative answer, from the component that owns the cursor. A
     /// harness must read this rather than deriving position from elapsed time:
@@ -1183,8 +1200,6 @@ impl ScheduleStream {
     pub fn replay_position(&self) -> Option<ReplayPosition> {
         let rs = self.replay.as_ref()?;
         let n = rs.profile.tokens.len();
-        // `cursor` has already been advanced past the last emitted token, and
-        // sits at `n` only in the instant before a wrap is applied.
         let token = if n == 0 { 0 } else { rs.cursor % n };
         let trace = rs.profile.trace_of(token);
         Some(ReplayPosition {
@@ -1237,11 +1252,11 @@ impl ScheduleStream {
     pub fn for_carrier(schedule: &CarrierSchedule, seed: u64) -> Self {
         let profile = MeasuredProfile {
             span: schedule.tokens.last().map(|t| t.t).unwrap_or(0.0),
-            joint: schedule
-                .tokens
-                .iter()
-                .map(|t| (t.t, t.bytes, t.dir, schedule.flow))
-                .collect(),
+            // This private replay cursor already owns one selected carrier.
+            // Only the upstream carrier selector consumes the joint timeline.
+            // Retaining a second copy of every record here wastes a full
+            // (timestamp, size, direction, flow) tuple per slot per endpoint.
+            joint: Vec::new(),
             tokens: schedule.tokens.clone(),
             flow_starts: vec![0],
             flow_arrivals: vec![schedule.opens_at],
@@ -1278,64 +1293,47 @@ impl ScheduleStream {
         }
     }
 
-    /// Push the next chunk of profile tokens into the buffer, looping the profile with
-    /// a continued monotonic clock.
-    fn refill_replay(&mut self) {
-        /// Tokens materialised per refill. A buffering quantum only - it affects
-        /// how often this function runs, never what it emits or when.
-        const CHUNK: usize = 256;
-        /// Gap inserted when the replay wraps back to the start of the trace.
-        ///
-        /// **UNJUSTIFIED — hand-picked, and the same defect class as the 20 ms
-        /// inter-flow gap removed from `from_csv` this release.** It is a timing
-        /// value inserted into the replay timeline that does not come from any
-        /// capture, and it lands at a session-boundary-like moment (the wrap),
-        /// which is where every real leak in this project has been found. A
-        /// periodic 50 ms seam every `span` seconds is exactly the kind of
-        /// deterministic structure a single-flow detector reads.
-        ///
-        /// Flagged rather than changed: altering replay timing is a behavioural
-        /// change that needs its own measurement, and the fix is the same one
-        /// applied to `from_csv` — take the value from the capture (the observed
-        /// gap between the end of one flow and the start of the next) instead of
-        /// choosing it. Tracked for 2.1.
-        const CYCLE_GAP: f64 = 0.05;
-        let rs = self.replay.as_mut().expect("replay");
+    pub(crate) fn replay_tokens(&self) -> Option<&[EmitToken]> {
+        self.replay.as_ref().map(|rs| rs.profile.tokens.as_slice())
+    }
+
+    // Replay already owns a contiguous, time-ordered array. Consume that
+    // array directly so the cursor never reports a future batch as emitted.
+    fn next_replay(rs: &mut ReplayState) -> EmitToken {
         let toks = &rs.profile.tokens;
         if toks.is_empty() {
-            // Degenerate profile: emit a single MTU token so the pump never stalls.
-            self.buf.push_back(EmitToken {
+            // Retain the historical fallback for offline next_token callers.
+            // The live pump rejects an empty direction before it reaches here.
+            let tok = EmitToken {
                 t: rs.last_t,
                 bytes: MTU,
                 dir: Dir::Down,
-            });
+            };
             rs.last_t += 0.001;
-            return;
+            return tok;
         }
-        for _ in 0..CHUNK {
-            if rs.cursor >= toks.len() {
-                // wrap: continue the clock just after the last emitted token
-                rs.cursor = 0;
-                rs.offset = rs.last_t + CYCLE_GAP - toks[0].t;
-                rs.pass += 1;
-                // The chain-wrap boundary, in the log, at the moment it happens.
-                // A library smaller than CHAIN_LEN wraps within one session, and
-                // whether windows either side of a wrap differ from windows in the
-                // middle of a trace has never been examined. This makes that
-                // boundary joinable against the capture without a second run.
-                tracing::debug!(
-                    pass = rs.pass,
-                    traces = rs.profile.flow_starts.len(),
-                    span_secs = rs.profile.span,
-                    "proteus: replay chain wrapped"
-                );
-            }
-            let src = toks[rs.cursor];
-            let t = (src.t + rs.offset).max(rs.last_t);
-            rs.last_t = t;
-            self.buf.push_back(EmitToken { t, ..src });
-            rs.cursor += 1;
+        let src = toks[rs.cursor];
+        let t = (src.t + rs.offset).max(rs.last_t);
+        rs.last_t = t;
+        rs.cursor += 1;
+        if rs.cursor == toks.len() {
+            // wrap: continue the clock just after the last emitted token
+            rs.cursor = 0;
+            rs.offset = rs.last_t + REPLAY_CYCLE_GAP - toks[0].t;
+            rs.pass += 1;
+            // The chain-wrap boundary, in the log, at the moment it happens.
+            // A library smaller than CHAIN_LEN wraps within one session, and
+            // whether windows either side of a wrap differ from windows in the
+            // middle of a trace has never been examined. This makes that
+            // boundary joinable against the capture without a second run.
+            tracing::debug!(
+                pass = rs.pass,
+                traces = rs.profile.flow_starts.len(),
+                span_secs = rs.profile.span,
+                "proteus: replay chain wrapped"
+            );
         }
+        EmitToken { t, ..src }
     }
 
     /// Generate the next segment (video) or page (browse) worth of tokens, advancing
@@ -1417,12 +1415,11 @@ impl ScheduleStream {
 
     /// The next token in the continuous stream (all directions interleaved).
     pub fn next_token(&mut self) -> EmitToken {
+        if let Some(rs) = &mut self.replay {
+            return Self::next_replay(rs);
+        }
         while self.buf.is_empty() {
-            if self.replay.is_some() {
-                self.refill_replay();
-            } else {
-                self.refill();
-            }
+            self.refill();
         }
         self.buf.pop_front().expect("refilled")
     }
@@ -1430,11 +1427,30 @@ impl ScheduleStream {
     /// The next token for a single write direction (others skipped). Time still
     /// advances across the skipped tokens, so this side stays phase-aligned with the
     /// full process.
+    ///
+    /// # Panics
+    /// If a replay has no such direction. For unvalidated captures use
+    /// [`Self::try_next_for`], which stops after one full cycle.
     pub fn next_for(&mut self, dir: Dir) -> EmitToken {
+        self.try_next_for(dir)
+            .expect("direction absent from replay")
+    }
+
+    /// Return `None` if the requested direction is absent from a replay.
+    pub fn try_next_for(&mut self, dir: Dir) -> Option<EmitToken> {
+        if let Some(rs) = &mut self.replay {
+            for _ in 0..rs.profile.tokens.len() {
+                let tok = Self::next_replay(rs);
+                if tok.dir == dir {
+                    return Some(tok);
+                }
+            }
+            return None;
+        }
         loop {
             let tok = self.next_token();
             if tok.dir == dir {
-                return tok;
+                return Some(tok);
             }
         }
     }

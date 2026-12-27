@@ -1,7 +1,7 @@
 //! Service-side lifecycle: introduction points, descriptor freshness, and
 //! answering an INTRODUCE.
 //!
-//! The bridge roles ([`mirage_circuit::rendezvous`]) and the routing beneath
+//! The bridge roles (`mirage_circuit::rendezvous`) and the routing beneath
 //! them (`mirage_bridge::rendezvous_router`) let a client and a service meet.
 //! This is the decision half of the service end: which introduction points to
 //! hold, when the published descriptor has to be renewed, and whether a given

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Signed DNS TXT record discovery channel for Mirage (A35 follow-up; v0.3 roadmap item brought forward)"
+description = "Signed DNS TXT records for Mirage discovery"
 
 [dependencies]
 mirage-common = { workspace = true }

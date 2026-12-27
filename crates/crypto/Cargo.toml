@@ -4,11 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Cryptographic primitives for Mirage - wraps audited upstream crates, no hand-rolled crypto"
+description = "Mirage interfaces to upstream cryptographic libraries"
+
+[features]
+experimental-pq = ["dep:ml-dsa"]
 
 [dependencies]
 snow = { workspace = true }
 ml-kem = { workspace = true }
+ml-dsa = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
 x25519-dalek = { workspace = true }
 curve25519-dalek = { workspace = true }

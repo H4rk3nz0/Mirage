@@ -11,7 +11,7 @@
 //! - [`HopRuntime`] - async trait the [`build_circuit`] driver
 //!   depends on. Implementations dial transport-layer connections,
 //!   run per-hop Mirage handshakes, and send / receive cells.
-//!   Phase 2A ships the trait + a [`MockHopRuntime`] for testing.
+//!   Phase 2A ships the trait + a [`mock::MockHopRuntime`] for testing.
 //!   Phase 2B will add a real implementation backed by
 //!   `mirage-session::connect` + `mirage-transport::race`.
 //! - [`build_circuit`] - async driver that consumes a
@@ -36,7 +36,7 @@
 //! > that returns `Err` MUST have called
 //! > [`HopRuntime::destroy_circuit`] before returning, with the
 //! > correct hop count to tear down. Tests verify this with the
-//! > [`MockHopRuntime`] that records destroy calls.
+//! > [`mock::MockHopRuntime`] that records destroy calls.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

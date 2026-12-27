@@ -117,9 +117,17 @@ impl Default for DistressMonitorConfig {
 
 /// Local sensor -> outbound `EntryDistressed` publisher. Owns a
 /// background ticker that consults the sensor and publishes
-/// signed events on transitions / republish-deadlines.
+/// signed events on transitions and republish deadlines. Dropping the
+/// monitor cancels the ticker.
+#[must_use = "keep the monitor alive for as long as the sensor should publish"]
 pub struct CohortDistressMonitor {
-    _ticker: JoinHandle<()>,
+    ticker: JoinHandle<()>,
+}
+
+impl Drop for CohortDistressMonitor {
+    fn drop(&mut self) {
+        self.ticker.abort();
+    }
 }
 
 impl std::fmt::Debug for CohortDistressMonitor {
@@ -140,9 +148,10 @@ impl CohortDistressMonitor {
         let publisher_pk = signing_key.verifying_key().to_bytes();
         let min_publish_interval = config.min_publish_interval;
         let ticker = tokio::spawn(async move {
-            let mut last_publish_at: Option<Instant> = None;
-            let mut last_actual_publish: Option<Instant> = None;
-            let mut last_severity = 0u8;
+            // Compare samples with the state peers actually saw. A recovery
+            // during the throttle interval must still be published if the
+            // sensor stays healthy. A brief dip that ends before then is stale.
+            let mut published: Option<(bool, tokio::time::Instant)> = None;
             let mut ticker = tokio::time::interval(config.sample_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -157,53 +166,37 @@ impl CohortDistressMonitor {
                             255
                         });
                 let above_threshold = severity >= config.publish_threshold;
-                let should_publish = match last_publish_at {
-                    // First time above threshold (rising edge).
-                    None if above_threshold => true,
-                    // Republish deadline while still above.
-                    Some(t) if above_threshold => t.elapsed() >= config.republish_interval,
-                    // Recovery (falling edge): publish a "severity = 0"
-                    // so peers refresh their map proactively rather
-                    // than waiting for entry TTL to lapse. We're
-                    // generous to peers.
-                    Some(_) if !above_threshold && last_severity >= config.publish_threshold => {
-                        true
-                    }
-                    _ => false,
-                };
-                // RT-CD-3: throttle ALL publishes - including
-                // rising / recovery edges - to one per
-                // `min_publish_interval`. Prevents a flapping
-                // sensor (199 / 201 / 199 / ...) from flooding
-                // the cohort gossip channel.
-                let throttled = match last_actual_publish {
-                    Some(t) => t.elapsed() < min_publish_interval,
+                let republish = match published {
+                    None if !above_threshold => continue,
                     None => false,
+                    Some((was_above, at)) => {
+                        let elapsed = at.elapsed();
+                        if elapsed < min_publish_interval {
+                            continue;
+                        }
+                        let unchanged = was_above == above_threshold;
+                        if unchanged && (!above_threshold || elapsed < config.republish_interval) {
+                            continue;
+                        }
+                        unchanged
+                    }
                 };
-                if should_publish && !throttled {
-                    let event = GossipEvent::EntryDistressed {
-                        publisher_ed_pk: publisher_pk,
-                        severity,
-                        observed_at: unix_now_secs(),
-                    };
-                    let signed = SignedGossipEvent::sign(event, &signing_key);
-                    gossip.publish(signed).await;
-                    last_publish_at = if above_threshold {
-                        Some(Instant::now())
-                    } else {
-                        None
-                    };
-                    last_actual_publish = Some(Instant::now());
-                    tracing::debug!(
-                        severity,
-                        republish = last_publish_at.is_some(),
-                        "CohortDistressMonitor published EntryDistressed"
-                    );
-                }
-                last_severity = severity;
+                let event = GossipEvent::EntryDistressed {
+                    publisher_ed_pk: publisher_pk,
+                    severity,
+                    observed_at: unix_now_secs(),
+                };
+                let signed = SignedGossipEvent::sign(event, &signing_key);
+                gossip.publish(signed).await;
+                published = Some((above_threshold, tokio::time::Instant::now()));
+                tracing::debug!(
+                    severity,
+                    republish,
+                    "CohortDistressMonitor published EntryDistressed"
+                );
             }
         });
-        Self { _ticker: ticker }
+        Self { ticker }
     }
 }
 
@@ -457,7 +450,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn monitor_throttle_rejects_flapping_sensor() {
         // RT-CD-3: a sensor oscillating across the threshold
         // must not flood gossip.
@@ -479,22 +472,41 @@ mod tests {
                 min_publish_interval: Duration::from_millis(200),
             },
         );
-        // Flap severity for ~200ms - many edge transitions.
-        for _ in 0..20 {
-            sensor.set(250);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            sensor.set(50);
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let wait = Duration::from_millis(300);
+        sensor.set(250);
+        let first = tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            first.event,
+            GossipEvent::EntryDistressed { severity: 250, .. }
+        ));
+        let start = tokio::time::Instant::now();
+        // End below the threshold well before the throttle expires.
+        for n in 0..9 {
+            sensor.set(if n % 2 == 0 { 50 } else { 250 });
+            tokio::time::sleep(Duration::from_millis(15)).await;
         }
-        // Drain whatever was published. We expect << one event per
-        // edge - the throttle limits to ~1/200ms ~ 1 publish.
-        let mut count = 0;
-        while let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
-            count += 1;
-        }
-        assert!(
-            count <= 3,
-            "throttle must limit to ~1 publish/window, got {count}"
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert!(rx.is_empty());
+        let recovery = tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert!(matches!(
+            recovery.event,
+            GossipEvent::EntryDistressed { severity: 50, .. }
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(rx.is_empty(), "recovery must be published exactly once");
+        drop(_mon);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            Arc::strong_count(&sensor),
+            1,
+            "ticker still owns the sensor"
         );
     }
 

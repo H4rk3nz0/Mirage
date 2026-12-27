@@ -2,7 +2,7 @@
 //!
 //! Given the shared secret produced by a per-hop Mirage handshake
 //! (the `K_session_*` direction roots from
-//! [`mirage_session::handshake::SessionKeys`] §3.5), derive four
+//! `mirage_session::handshake::SessionKeys` §3.5), derive four
 //! AEAD parameters for the circuit cell layer:
 //!
 //! - `c2h_key` / `c2h_iv` - client->hop direction.
@@ -53,7 +53,7 @@ pub struct HopKeys {
 /// Derive a hop's circuit keys from the per-hop Mirage handshake's
 /// direction roots. `k_session_i2r` and `k_session_r2i` are the
 /// 32-byte BLAKE3 outputs from
-/// [`mirage_session::handshake::derive_session_root`] / §3.5.
+/// `mirage_session::handshake::derive_session_root` / §3.5.
 ///
 /// The function takes plain `[u8;32]` rather than session-key
 /// types to keep this crate from depending on the full session
@@ -122,7 +122,7 @@ fn direction_root(
     k_pq: &[u8; 32],
     session_binding: &[u8; 32],
 ) -> Zeroizing<[u8; 32]> {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Zeroizing::new(blake3::Hasher::new());
     hasher.update(label);
     hasher.update(k_pq);
     hasher.update(session_binding);
@@ -130,13 +130,13 @@ fn direction_root(
 }
 
 fn derive32(key: &[u8; 32], label: &[u8]) -> Zeroizing<[u8; ONION_KEY_LEN]> {
-    let mut h = blake3::Hasher::new_keyed(key);
+    let mut h = Zeroizing::new(blake3::Hasher::new_keyed(key));
     h.update(label);
     Zeroizing::new(*h.finalize().as_bytes())
 }
 
 fn derive_iv(key: &[u8; 32], label: &[u8]) -> [u8; ONION_IV_LEN] {
-    let mut h = blake3::Hasher::new_keyed(key);
+    let mut h = Zeroizing::new(blake3::Hasher::new_keyed(key));
     h.update(label);
     let full = *h.finalize().as_bytes();
     let mut iv = [0u8; ONION_IV_LEN];

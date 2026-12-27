@@ -1,23 +1,18 @@
 //! Mobile FFI for Mirage.
 //!
-//! Embeds the [`mirage_client`] core so a phone app can run the Mirage VPN by
-//! handing Mirage the OS-provided TUN device and a config, and starting/stopping
-//! it. Two surfaces sit on top of one shared core ([`MirageVpn`]):
+//! [`MirageVpn`] runs [`mirage_client`] with the host app's JSON configuration.
+//! The platform determines how packets reach the tunnel.
 //!
-//! - **Android** - JNI entry points in [`android`], called from a Kotlin
-//!   `VpnService`. The app `establish()`es the tunnel, passes the raw fd down,
-//!   and Mirage runs the netstack on it. The app also provides a
-//!   `VpnService.protect(fd)` upcall so carrier sockets bypass the tunnel.
-//! - **iOS** - a C ABI (`mirage_vpn_*`, below) linked into an XCFramework and
-//!   called from a Swift `NEPacketTunnelProvider`. iOS delivers packets by
-//!   callback rather than a fd (see the packet-flow entry points), so it drives
-//!   a [`mirage_tun::ChannelTun`]. The Swift bridge is fleshed out in Phase E.
+//! - On Android, a Kotlin `VpnService` passes its TUN file descriptor through
+//!   JNI. The app retains ownership of the descriptor and calls
+//!   `VpnService.protect(fd)` for each carrier socket to prevent routing loops.
+//! - On iOS, a Swift `NEPacketTunnelProvider` exchanges packets with
+//!   [`mirage_tun::ChannelTun`] through the XCFramework's `mirage_vpn_*` C ABI.
+//!   See `bindings/ios/PacketTunnelProvider.swift` for the callback lifecycle.
 //!
 //! # Safety
-//! This crate crosses an unavoidable `unsafe` FFI boundary (JNI, raw C
-//! pointers). It therefore does NOT inherit the workspace `forbid(unsafe_code)`;
-//! it `deny`s unsafe and scopes every block. All *protocol* logic lives in the
-//! safe upstream crates - this is a thin, audited shim.
+//! The crate uses `deny(unsafe_code)` so JNI and C pointer handling can opt
+//! in locally. The upstream crates handle the protocol in safe Rust.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -88,7 +83,8 @@ impl MirageVpn {
     ///   `packetFlow.writePackets`). Called from a Tokio worker thread.
     ///
     /// # Errors
-    /// As [`MirageVpn::start_fd`].
+    /// Returns a message if the config is invalid, the pool cannot be built,
+    /// or the runtime cannot start.
     pub fn start_packet_flow<W>(
         config_json: &str,
         mtu_hint: usize,
@@ -103,12 +99,24 @@ impl MirageVpn {
         } else {
             cfg.tun_mtu()
         };
-        let (device, mut handle) = mirage_tun::ChannelTun::new(mtu, 512);
+        let (device, handle) = mirage_tun::ChannelTun::new(mtu, 512);
         let sink = handle.inbound_sink();
         let vpn = Self::spawn(cfg, device, mtu, Some(sink))?;
-        // Drain outbound packets on the same runtime and hand each to the host.
-        let sd = vpn.shutdown.clone();
-        vpn.runtime.spawn(async move {
+        // Detach the drain. The VPN's cancellation token controls its lifetime.
+        drop(vpn.spawn_outbound(handle, on_outbound));
+        Ok(vpn)
+    }
+
+    fn spawn_outbound<W>(
+        &self,
+        mut handle: mirage_tun::ChannelTunHandle,
+        on_outbound: W,
+    ) -> tokio::task::JoinHandle<()>
+    where
+        W: Fn(&[u8]) + Send + 'static,
+    {
+        let sd = self.shutdown.clone();
+        self.runtime.spawn(async move {
             loop {
                 tokio::select! {
                     biased;
@@ -119,8 +127,7 @@ impl MirageVpn {
                     },
                 }
             }
-        });
-        Ok(vpn)
+        })
     }
 
     /// Push an app-outbound IP packet into the tunnel (packet-flow mode only).
@@ -142,22 +149,26 @@ impl MirageVpn {
         D: mirage_tun::TunDevice + Send + 'static,
     {
         let client = mirage_client::Client::new(cfg)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|e| format!("tokio runtime: {e}"))?;
-        let shutdown = CancellationToken::new();
-        let sd = shutdown.clone();
-        runtime.spawn(async move {
+        let vpn = Self::with_runtime(inbound)?;
+        let sd = vpn.shutdown.clone();
+        vpn.runtime.spawn(async move {
             match client.run_tun(device, mtu, sd).await {
                 Ok(()) => tracing::info!("mirage vpn: tunnel stopped"),
                 Err(e) => tracing::error!(error = %e, "mirage vpn: tunnel ended with error"),
             }
         });
+        Ok(vpn)
+    }
+
+    fn with_runtime(inbound: Option<mirage_tun::ChannelTunSink>) -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("tokio runtime: {e}"))?;
         Ok(Self {
             runtime,
-            shutdown,
+            shutdown: CancellationToken::new(),
             inbound,
         })
     }
@@ -200,26 +211,65 @@ mod tests {
         assert!(super::MirageVpn::start_packet_flow("not json", 1400, |_| {}).is_err());
     }
 
-    // End-to-end (no networking): a packet-flow VPN starts, accepts a pushed
-    // packet into the inbound queue, and stops cleanly - exercising the runtime,
-    // ChannelTun, outbound-drain task, and shutdown path.
+    // The fixture owns the device in place of the client and IP stack.
+    // Holding off recv makes queue saturation independent of task scheduling.
+    fn exercise_packet_flow(cancel_first: bool) {
+        use mirage_tun::{ChannelTun, TunDevice, TunError};
+        use std::time::Duration;
+        use tokio::sync::mpsc;
+
+        let (mut device, handle) = ChannelTun::new(64, 2);
+        let vpn = super::MirageVpn::with_runtime(Some(handle.inbound_sink()))
+            .expect("packet-flow runtime must start");
+        let shutdown = vpn.shutdown.clone();
+        let (tx, mut replies) = mpsc::channel(2);
+        let mut drain = vpn.spawn_outbound(handle, move |packet| {
+            tx.try_send(packet.to_vec()).expect("unexpected callback");
+        });
+
+        vpn.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut buf = [0; 64];
+                for first in [1u8, 3, 5, 7] {
+                    assert!(vpn.push_inbound(vec![first, 0xa5]));
+                    assert!(vpn.push_inbound(vec![first + 1, 0xa5]));
+                    assert!(!vpn.push_inbound(vec![0xff]));
+                    for id in [first, first + 1] {
+                        let n = device.recv(&mut buf).await.unwrap();
+                        assert_eq!(&buf[..n], &[id, 0xa5]);
+                        device.send(&[0x5a, id]).await.unwrap();
+                        assert_eq!(replies.recv().await.unwrap(), [0x5a, id]);
+                    }
+                }
+                if cancel_first {
+                    // Only cancellation can end the drain while the device
+                    // and runtime are both still alive.
+                    shutdown.cancel();
+                    (&mut drain).await.expect("outbound task panicked");
+                    assert!(matches!(device.send(&[0xff]).await, Err(TunError::Closed)));
+                }
+            })
+            .await
+            .expect("packet-flow fixture stalled");
+        });
+        vpn.stop();
+        assert!(shutdown.is_cancelled());
+        assert!(drain.is_finished());
+        // The callback owned the sole sender. Disconnection also requires
+        // an empty queue, so no extra or future callbacks can be observed.
+        assert_eq!(
+            replies.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+
     #[test]
     fn packet_flow_start_push_stop() {
-        let json = format!(
-            r#"{{"local_bind":"127.0.0.1:1080",
-                 "bridge_addr":"192.0.2.10:443",
-                 "bridge_x25519_pk_hex":"{pk}",
-                 "bridge_ed25519_pk_hex":"{pk}"}}"#,
-            pk = "11".repeat(32)
-        );
-        if let Ok(vpn) = super::MirageVpn::start_packet_flow(&json, 1400, |_pkt| {}) {
-            // A minimal IPv4 header. The netstack may drop it (no live flow), but
-            // push_inbound must accept it into the queue.
-            let pkt = vec![
-                0x45, 0, 0, 20, 0, 0, 0, 0, 64, 6, 0, 0, 10, 111, 0, 2, 93, 184, 216, 34,
-            ];
-            assert!(vpn.push_inbound(pkt), "packet-flow handle accepts pushes");
-            vpn.stop();
-        }
+        exercise_packet_flow(false);
+    }
+
+    #[test]
+    fn packet_flow_cancellation_stops_callbacks_with_device_open() {
+        exercise_packet_flow(true);
     }
 }
