@@ -9,9 +9,11 @@ then, pre-releases may make breaking changes between versions.
 
 ## [0.2.1-alpha.2] - 2026-12-27
 
-### Added
+### Fixed
 
-- Fixes for CI build and lock
+- CI and release builds now prepare Cargo.lock before starting platform jobs.
+  All targets in a run share the same resolved dependencies.
+- Android builds use the same NDK directory for both environment variables.
 
 ## [0.2.1-alpha.1] - 2026-12-27
 

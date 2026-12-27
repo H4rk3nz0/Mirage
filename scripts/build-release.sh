@@ -16,6 +16,8 @@ if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
   exit 1
 fi
 
+# Refresh local workspace versions once before cross builds read the lockfile.
+cargo tree --workspace --depth 0
 DIST=dist
 mkdir -p "$DIST"
 stage=$(mktemp -d "$DIST/.mirage-build.XXXXXXXX")
